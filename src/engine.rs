@@ -1,0 +1,339 @@
+use anyhow::{Context, Result, ensure};
+use std::sync::Arc;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    model::{Backup, Catalog, Exclusions, Ledger, Version, random_key, valid_hash, validate},
+    storage::{
+        Scanner, check_root, excluded_path, install, management::Removal, remove_excluded,
+        save_json,
+    },
+};
+
+pub struct Engine {
+    pub data: PathBuf,
+    pub objects: PathBuf,
+    pub roots: Vec<PathBuf>,
+    pub ledger: Ledger,
+    pub scanner: Scanner,
+    pub skipped: usize,
+    pub pending_delete: Option<(String, usize)>,
+}
+
+pub fn canonical_roots(paths: &[PathBuf], create: bool) -> Result<Vec<PathBuf>> {
+    let mut roots = Vec::new();
+    for path in paths {
+        if create {
+            fs::create_dir_all(path)?;
+        }
+        let root = path
+            .canonicalize()
+            .with_context(|| format!("フォルダが見つかりません  {}", path.display()))?;
+        ensure!(root.is_dir(), "フォルダではありません  {}", root.display());
+        if roots.contains(&root) {
+            continue;
+        }
+        ensure!(
+            !roots
+                .iter()
+                .any(|other: &PathBuf| root.starts_with(other) || other.starts_with(&root)),
+            "同期先が入れ子になっています"
+        );
+        roots.push(root);
+    }
+    ensure!(!roots.is_empty(), "同期先がありません");
+    Ok(roots)
+}
+
+fn deletion_token(paths: &[&String]) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(paths)?)
+        .to_hex()
+        .to_string())
+}
+
+fn archive_backups(data: &Path, entries: &[Backup]) -> Result<()> {
+    let archive = data.join("archive");
+    fs::create_dir_all(&archive)?;
+    let id = blake3::hash(&serde_json::to_vec(entries)?);
+    save_json(&archive.join(format!("{id}.json")), &entries)
+}
+
+// Drop both sides of the comparison together so a newly excluded path never
+// becomes a deletion. Keep its backup data outside the list of restore actions.
+fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
+    let mut changed = remove_excluded(Arc::make_mut(&mut ledger.catalog));
+    changed |= remove_excluded(Arc::make_mut(&mut ledger.suspended));
+    for files in ledger.observed.values_mut() {
+        changed |= remove_excluded(Arc::make_mut(files));
+    }
+    let detached: Vec<_> = ledger
+        .history
+        .iter()
+        .filter(|entry| excluded_path(&entry.path))
+        .cloned()
+        .collect();
+    if !detached.is_empty() {
+        archive_backups(data, &detached)?;
+        Arc::make_mut(&mut ledger.history).retain(|entry| !excluded_path(&entry.path));
+        changed = true;
+    }
+    Ok(changed)
+}
+
+// Retain the version clocks privately while excluded. Forget each mirror's
+// observations so that missing files are not interpreted as edits on resume.
+fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
+    if excluded.names().len() == 0 && ledger.suspended.is_empty() {
+        return false;
+    }
+    let catalog = Arc::make_mut(&mut ledger.catalog);
+    let suspended = Arc::make_mut(&mut ledger.suspended);
+    let before = catalog.len();
+    catalog.extend(suspended.extract_if(.., |path, _| !excluded.matches(path)));
+    let restored = catalog.len() != before;
+    suspended.extend(catalog.extract_if(.., |path, _| excluded.matches(path)));
+    let mut changed = restored || catalog.len() != before;
+    for files in ledger.observed.values_mut() {
+        let before = files.len();
+        Arc::make_mut(files).retain(|path, _| !excluded.matches(path));
+        changed |= before != files.len();
+    }
+    changed
+}
+
+impl Engine {
+    #[cfg(test)]
+    pub fn open(data: &Path, paths: &[PathBuf]) -> Result<Self> {
+        Self::open_filtered(data, paths, Exclusions::default())
+    }
+
+    pub fn open_filtered(data: &Path, paths: &[PathBuf], excluded: Exclusions) -> Result<Self> {
+        let file = data.join("ledger.json");
+        let objects = data.join("objects");
+        fs::create_dir_all(&objects)?;
+        let mut ledger: Ledger = if file.try_exists()? {
+            serde_json::from_reader(std::io::BufReader::new(fs::File::open(&file)?))?
+        } else {
+            Ledger {
+                device: random_key()?,
+                ..Default::default()
+            }
+        };
+        ensure!(valid_hash(&ledger.device), "端末 ID が不正です");
+        let mut detached = detach_excluded(data, &mut ledger)?;
+        detached |= apply_exclusions(&mut ledger, &excluded);
+        validate(&ledger.catalog)?;
+        let mut bindings = std::collections::BTreeMap::new();
+        for path in paths {
+            ensure!(path.is_absolute(), "絶対パスが必要です");
+            check_root(path)?;
+            if let Some(previous) = ledger.bindings.get(path) {
+                ensure!(
+                    path.canonicalize().as_ref().ok() == Some(previous),
+                    "同期先が消えたかリンクが変わりました  {}",
+                    path.display()
+                );
+            } else {
+                fs::create_dir_all(path)?;
+            }
+            let root = path.canonicalize()?;
+            check_root(&root)?;
+            bindings.insert(path.clone(), root);
+        }
+        let roots = canonical_roots(paths, false)?;
+        // Removing a destination only detaches its observation. It must never
+        // turn files in that folder into deletions on the other destinations.
+        if detached || ledger.bindings != bindings {
+            ledger.observed.retain(|root, _| roots.contains(root));
+            ledger.bindings = bindings;
+            save_json(&file, &ledger)?;
+        }
+        let base = data.canonicalize()?;
+        ensure!(
+            roots
+                .iter()
+                .all(|p| !base.starts_with(p) && !p.starts_with(&base)),
+            "保存領域と同期先が重なっています"
+        );
+        let mut scanner = Scanner::default();
+        scanner.excluded = excluded;
+        Ok(Self {
+            data: data.to_path_buf(),
+            objects,
+            roots,
+            ledger,
+            scanner,
+            skipped: 0,
+            pending_delete: None,
+        })
+    }
+
+    fn commit(&mut self, mut next: Ledger) -> Result<()> {
+        // Keep the active index bounded without discarding older backup data.
+        if next.history.len() > 2048 {
+            let split = next.history.len() - 1024;
+            archive_backups(&self.data, &next.history[..split])?;
+            next.history = Arc::new(next.history[split..].to_vec());
+        }
+        if self.ledger != next {
+            save_json(&self.data.join("ledger.json"), &next)?;
+            self.ledger = next;
+        }
+        Ok(())
+    }
+
+    // Confirm only the live files in the selected skills. Other deletions
+    // discovered on the next scan must still pass the normal volume guard.
+    pub fn remove_skills(&self, request: &Removal) -> Result<String> {
+        ensure!(
+            self.pending_delete.is_none(),
+            "保留中の削除を先に確認してください"
+        );
+        ensure!(
+            canonical_roots(&request.roots, false)? == self.roots,
+            "同期フォルダが変更されました"
+        );
+        let keys = request.keys();
+        let approved: Vec<_> = self
+            .ledger
+            .catalog
+            .iter()
+            .filter_map(|(path, version)| {
+                let name = path.split_once('/')?.0;
+                (version.value.is_some() && keys.contains(&crate::model::skill_key(name)))
+                    .then_some(path)
+            })
+            .collect();
+        let token = deletion_token(&approved)?;
+        request.move_to_trash()?;
+        Ok(token)
+    }
+
+    // Compare every mirror to its own last observation. New, empty mirrors
+    // therefore contribute no deletions. No wall-clock time enters resolution.
+    pub fn reconcile<'a>(
+        &mut self,
+        remote: impl IntoIterator<Item = &'a Catalog>,
+        restore: Option<&Backup>,
+        approval: Option<&str>,
+    ) -> Result<usize> {
+        self.pending_delete = None;
+        let mut next = self.ledger.clone();
+        let mut scans = Vec::new();
+        self.skipped = 0;
+        for root in &self.roots {
+            let old = self.ledger.observed.get(root).cloned().unwrap_or_default();
+            let scan = self
+                .scanner
+                .scan(root, &self.objects, &self.ledger.catalog, &old)
+                .with_context(|| format!("同期先を確認してください  {}", root.display()))?;
+            let actor =
+                blake3::hash(format!("{}:{}", self.ledger.device, root.display()).as_bytes())
+                    .to_hex()
+                    .to_string();
+            let names: BTreeSet<_> = scan.files.keys().chain(old.keys()).collect();
+            for name in names {
+                let current = scan.files.get(name);
+                let parent = self.ledger.catalog.get(name);
+                let skill = name.split('/').next().unwrap().to_lowercase();
+                ensure!(
+                    !scan.skipped.contains(&skill),
+                    "管理中のスキルがリンク等に変わりました  {name}"
+                );
+                if current != old.get(name) && current != parent.and_then(|p| p.value.as_ref()) {
+                    next.merge(name, Version::edit(parent, &actor, current.cloned())?)?;
+                }
+            }
+            self.skipped += scan.skipped.len();
+            next.observed.insert(root.clone(), scan.files.clone());
+            scans.push(scan);
+        }
+        self.scanner
+            .prune(scans.iter().map(|s| s.files.len()).sum());
+        for incoming in remote {
+            validate(incoming)?;
+            for (path, version) in incoming {
+                if !self.scanner.excluded.matches(path) {
+                    next.merge(path, version.clone())?;
+                }
+            }
+        }
+        if let Some(backup) = restore {
+            ensure!(
+                !self.scanner.excluded.matches(&backup.path),
+                "除外を解除してから復元してください"
+            );
+            ensure!(self.ledger.history.contains(backup), "履歴が見つかりません");
+            let edit = Version::edit(
+                next.catalog.get(&backup.path),
+                &next.device,
+                Some(backup.blob.clone()),
+            )?;
+            next.merge(&backup.path, edit)?;
+        }
+        validate(&next.catalog)?;
+        let removed: Vec<_> = self
+            .ledger
+            .catalog
+            .iter()
+            .filter_map(|(p, v)| {
+                (v.value.is_some() && next.catalog[p].value.is_none()).then_some(p)
+            })
+            .collect();
+        let active = self
+            .ledger
+            .catalog
+            .values()
+            .filter(|v| v.value.is_some())
+            .count();
+        if removed.len() >= 10 && removed.len() * 5 > active {
+            let token = deletion_token(&removed)?;
+            if approval != Some(&token) {
+                self.pending_delete = Some((token, removed.len()));
+                anyhow::bail!("大量の削除を保留しています。同期先を確認してください");
+            }
+        }
+        // Journal the desired catalog and pre-write observations together.
+        // A crash between any two installs can be repaired on the next scan.
+        let mut operation = (!Arc::ptr_eq(&self.ledger.catalog, &next.catalog))
+            .then(|| self.scanner.activity.begin());
+        self.commit(next)?;
+        let mut finished = self.ledger.clone();
+        let mut changed = 0;
+        for (root, scan) in self.roots.iter().zip(scans) {
+            let observed = finished.observed.get_mut(root).unwrap();
+            for (name, version) in self.ledger.catalog.iter() {
+                if scan
+                    .skipped
+                    .contains(&name.split('/').next().unwrap().to_lowercase())
+                {
+                    continue;
+                }
+                let current = scan.files.get(name);
+                let target = version.value.as_ref();
+                if current == target {
+                    continue;
+                }
+                operation.get_or_insert_with(|| self.scanner.activity.begin());
+                install(root, &self.objects, name, current, target)
+                    .with_context(|| format!("書き込みを保留しました  {name}"))?;
+                let observed = Arc::make_mut(observed);
+                match target {
+                    Some(blob) => {
+                        observed.insert(name.clone(), blob.clone());
+                    }
+                    None => {
+                        observed.remove(name);
+                    }
+                }
+                changed += 1;
+            }
+        }
+        self.commit(finished)?;
+        Ok(changed)
+    }
+}

@@ -1,0 +1,300 @@
+use anyhow::{Context as _, Result};
+use resvg::{tiny_skia, usvg};
+use std::time::{Duration, Instant};
+use tray_icon::{
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+
+use crate::runtime::{Report, Settings};
+
+const FRAME_MS: u64 = 100;
+const FRAMES: usize = 12;
+const CYCLE: Duration = Duration::from_millis(FRAME_MS * FRAMES as u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Setup,
+    Starting,
+    Ready,
+    Syncing,
+    Paused,
+    Approval,
+    Error,
+    NetworkError,
+}
+
+impl Status {
+    pub fn current(settings: &Settings, report: &Report, busy: bool) -> Self {
+        if settings.key.is_empty() {
+            Self::Setup
+        } else if !settings.enabled {
+            Self::Paused
+        } else if report.pending_delete.is_some() {
+            Self::Approval
+        } else if report.error.is_some() {
+            Self::Error
+        } else if busy {
+            Self::Syncing
+        } else if report.network_error.is_some() {
+            Self::NetworkError
+        } else if report.checked == 0 {
+            Self::Starting
+        } else {
+            Self::Ready
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "初期設定待ち",
+            Self::Starting => "準備中",
+            Self::Ready => "同期待機中",
+            Self::Syncing => "同期中",
+            Self::Paused => "一時停止中",
+            Self::Approval => "削除の承認待ち",
+            Self::Error => "同期エラー",
+            Self::NetworkError => "接続エラー",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Pulse {
+    until: Option<Instant>,
+}
+
+impl Pulse {
+    // Show at least one full cycle for a brief save. Long transfers stop
+    // animating as soon as the last outstanding operation finishes.
+    pub fn update(&mut self, active: bool, now: Instant) -> bool {
+        if active {
+            self.until.get_or_insert(now + CYCLE);
+        } else if self.until.is_some_and(|end| now >= end) {
+            self.until = None;
+        }
+        self.until.is_some()
+    }
+}
+
+pub enum Action {
+    Open,
+    Toggle,
+    Scan,
+    Quit,
+}
+
+pub fn next_action() -> Option<Action> {
+    MenuEvent::receiver()
+        .try_iter()
+        .find_map(|event| match event.id.as_ref() {
+            "open" => Some(Action::Open),
+            "toggle" => Some(Action::Toggle),
+            "scan" => Some(Action::Scan),
+            "quit" => Some(Action::Quit),
+            _ => None,
+        })
+}
+
+pub struct Tray {
+    icon: TrayIcon,
+    title: MenuItem,
+    toggle: MenuItem,
+    scan: MenuItem,
+    status: Option<Status>,
+    frames: Vec<Icon>,
+    frame: usize,
+}
+
+impl Tray {
+    pub fn new() -> Result<Self> {
+        // The native menu handles clicks. Do not queue unused mouse-move events.
+        TrayIconEvent::set_event_handler(Some(|_| {}));
+        let title = MenuItem::new("Skills Sync", false, None);
+        let toggle = MenuItem::with_id("toggle", "同期を一時停止", false, None);
+        let scan = MenuItem::with_id("scan", "フォルダを再確認", false, None);
+        let menu = Menu::with_items(&[
+            &title,
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("open", "Skills Sync を開く", true, None),
+            &toggle,
+            &scan,
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("quit", "Skills Sync を終了", true, None),
+        ])?;
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(true)
+            .with_tooltip("Skills Sync");
+        let initial = icon(Status::Ready, 0)?;
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .with_icon_templated(initial)
+            .with_autosave_name("SkillsSync");
+        #[cfg(windows)]
+        let builder = builder.with_icon(initial);
+        Ok(Self {
+            icon: builder.build()?,
+            title,
+            toggle,
+            scan,
+            status: None,
+            frames: (0..FRAMES)
+                .map(|i| icon(Status::Syncing, i))
+                .collect::<Result<_>>()?,
+            frame: 0,
+        })
+    }
+
+    pub fn refresh(&mut self, status: Status) -> Result<()> {
+        if self.status != Some(status) {
+            let text = format!("Skills Sync  ·  {}", status.label());
+            self.icon.set_tooltip(Some(&text))?;
+            self.title.set_text(&text);
+            self.toggle.set_enabled(status != Status::Setup);
+            self.toggle.set_text(if status == Status::Paused {
+                "同期を再開"
+            } else {
+                "同期を一時停止"
+            });
+            self.scan
+                .set_enabled(!matches!(status, Status::Setup | Status::Paused));
+            self.frame = 0;
+        } else if status != Status::Syncing {
+            return Ok(());
+        }
+        let image = if status == Status::Syncing {
+            let image = self.frames[self.frame].clone();
+            self.frame = (self.frame + 1) % FRAMES;
+            image
+        } else {
+            icon(status, 0)?
+        };
+        #[cfg(target_os = "macos")]
+        self.icon.set_icon_templated(Some(image))?;
+        #[cfg(windows)]
+        self.icon.set_icon(Some(image))?;
+        self.status = Some(status);
+        Ok(())
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_millis(if self.status == Some(Status::Syncing) {
+            FRAME_MS
+        } else {
+            250
+        })
+    }
+}
+
+const SIZE: u32 = 36;
+
+fn icon(status: Status, frame: usize) -> Result<Icon> {
+    Ok(Icon::from_rgba(pixels(status, frame)?, SIZE, SIZE)?)
+}
+
+fn pixels(status: Status, frame: usize) -> Result<Vec<u8>> {
+    let alpha = |layer: usize| {
+        if status == Status::Syncing {
+            let phase = frame as f32 / FRAMES as f32 - layer as f32 / 3.;
+            0.65 + 0.35 * (phase * std::f32::consts::TAU).cos()
+        } else {
+            1.
+        }
+    };
+    let (middle, bottom, badge) = match status {
+        Status::Paused => ("M2.5 12l9.5 4.6", "M2.5 17l9.5 4.6", "M16 14v7m5-7v7"),
+        Status::Error | Status::Approval | Status::NetworkError => (
+            "M2.5 12l9.5 4.6 1.6-.8",
+            "M2.5 17l9.5 4.6 1.6-.8",
+            "M19 12v4.8m0 4v.1",
+        ),
+        _ => ("M2.5 12l9.5 4.6 9.5-4.6", "M2.5 17l9.5 4.6 9.5-4.6", ""),
+    };
+    // macOS tints the template. Windows needs contrast on both taskbar themes.
+    let (background, stroke) = if cfg!(windows) {
+        (
+            r##"<rect x=".5" y=".5" width="23" height="23" rx="6" fill="#08796a"/>"##,
+            "white",
+        )
+    } else {
+        ("", "black")
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{SIZE}" height="{SIZE}" viewBox="0 0 24 24">
+        {background}<g fill="none" stroke="{stroke}" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.5 7l9.5-4.6L21.5 7 12 11.6Z" opacity="{}"/>
+        <path d="{middle}" opacity="{}"/><path d="{bottom}" opacity="{}"/>
+        <path d="{badge}" stroke-width="2.8"/></g></svg>"#,
+        alpha(0),
+        alpha(1),
+        alpha(2)
+    );
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).context("アイコンを作成できません")?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulse_runs_for_one_cycle_or_the_duration_of_the_transfer() {
+        let now = Instant::now();
+        let mut pulse = Pulse::default();
+        assert!(!pulse.update(false, now));
+        assert!(pulse.update(true, now));
+        assert!(pulse.update(false, now + CYCLE / 2));
+        assert!(!pulse.update(false, now + CYCLE));
+        assert!(pulse.update(true, now + CYCLE * 2));
+        assert!(pulse.update(true, now + CYCLE * 4));
+        assert!(!pulse.update(false, now + CYCLE * 4 + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn paused_and_blocking_errors_override_activity() {
+        let mut settings = Settings::default();
+        let mut report = Report::default();
+        let state = Status::current;
+        assert_eq!(state(&settings, &report, true), Status::Setup);
+        settings.key = "test".into();
+        assert_eq!(state(&settings, &report, true), Status::Paused);
+        settings.enabled = true;
+        assert_eq!(state(&settings, &report, false), Status::Starting);
+        report.checked = 1;
+        assert_eq!(state(&settings, &report, false), Status::Ready);
+        assert_eq!(state(&settings, &report, true), Status::Syncing);
+        report.network_error = Some("offline".into());
+        assert_eq!(state(&settings, &report, false), Status::NetworkError);
+        report.error = Some("failed".into());
+        assert_eq!(state(&settings, &report, true), Status::Error);
+        report.pending_delete = Some(("pending".into(), 10));
+        assert_eq!(state(&settings, &report, true), Status::Approval);
+    }
+
+    #[test]
+    fn layer_frames_and_badges_are_visually_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for status in [Status::Ready, Status::Paused, Status::Error] {
+            assert!(seen.insert(pixels(status, 0).unwrap()));
+        }
+        for i in 0..FRAMES {
+            let image = pixels(Status::Syncing, i).unwrap();
+            assert_eq!(image.len(), (SIZE * SIZE * 4) as usize);
+            assert!(seen.insert(image));
+        }
+    }
+}
