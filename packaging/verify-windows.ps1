@@ -15,6 +15,13 @@ foreach ($pass in 1..2) {
     if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Wrong version' }
     if (-not (Test-Path $link)) { throw 'Missing Start menu shortcut' }
 }
+# A negative ID selects the same icon resource that GPUI loads, regardless of its index.
+Add-Type -AssemblyName System.Drawing.Common
+foreach ($size in 16, 32) {
+    $icon = [System.Drawing.Icon]::ExtractIcon($app, -1, $size)
+    if ($null -eq $icon) { throw "Missing app icon (resource 1, $size px)" }
+    $icon.Dispose()
+}
 $run = Start-Process -FilePath (Join-Path $root 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
 if ($run.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path $key) -or (Test-Path $link)) {
     throw 'Uninstall failed'

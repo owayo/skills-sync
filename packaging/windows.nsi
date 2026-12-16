@@ -6,6 +6,8 @@
 
 !define APP "Skills Sync"
 !define ID "dev.skills-sync.desktop"
+!define MUI_ICON "..\assets\app-icon.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 

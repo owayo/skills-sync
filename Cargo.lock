@@ -5009,6 +5009,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
+ "embed-resource",
  "getrandom 0.4.4",
  "gpui-pre",
  "gpui-pre-platform",
