@@ -208,10 +208,11 @@ impl Tray {
 const SIZE: u32 = 36;
 
 fn icon(status: Status, frame: usize) -> Result<Icon> {
-    Ok(Icon::from_rgba(pixels(status, frame)?, SIZE, SIZE)?)
+    let rgba = pixels(status, frame, cfg!(windows))?;
+    Ok(Icon::from_rgba(rgba, SIZE, SIZE)?)
 }
 
-fn pixels(status: Status, frame: usize) -> Result<Vec<u8>> {
+fn pixels(status: Status, frame: usize, color: bool) -> Result<Vec<u8>> {
     let alpha = |layer: usize| {
         if status == Status::Syncing {
             let phase = frame as f32 / FRAMES as f32 - layer as f32 / 3.;
@@ -229,24 +230,45 @@ fn pixels(status: Status, frame: usize) -> Result<Vec<u8>> {
         ),
         _ => ("M2.5 12l9.5 4.6 9.5-4.6", "M2.5 17l9.5 4.6 9.5-4.6", ""),
     };
-    // macOS tints the template. Windows needs contrast on both taskbar themes.
-    let (background, stroke) = if cfg!(windows) {
-        (
-            r##"<rect x=".5" y=".5" width="23" height="23" rx="6" fill="#08796a"/>"##,
-            "white",
+    // Keep the gaps transparent. macOS tints the outline as a template.
+    let top = "M2.5 7l9.5-4.6L21.5 7 12 11.6Z";
+    let layers = if color {
+        let symbol = if status == Status::Paused {
+            "#3573cd"
+        } else {
+            "#eb573d"
+        };
+        format!(
+            r##"<defs>
+            <linearGradient id="surface">
+                <stop stop-color="#3eb5e2"/><stop offset="1" stop-color="#79e9b8"/>
+            </linearGradient>
+            <linearGradient id="base">
+                <stop stop-color="#505bc6"/><stop offset="1" stop-color="#329fe0"/>
+            </linearGradient>
+            </defs>
+            <path d="{top}" fill="url(#surface)" stroke="#228da9" stroke-width="1.6" opacity="{}"/>
+            <path d="{middle}" stroke="#11aaa0" opacity="{}"/>
+            <path d="{bottom}" stroke="url(#base)" opacity="{}"/>
+            <path d="{badge}" stroke="{symbol}"/>"##,
+            alpha(0),
+            alpha(1),
+            alpha(2)
         )
     } else {
-        ("", "black")
+        format!(
+            r#"<g stroke="black" stroke-width="2.35">
+            <path d="{top}" opacity="{}"/>
+            <path d="{middle}" opacity="{}"/><path d="{bottom}" opacity="{}"/>
+            <path d="{badge}" stroke-width="2.8"/></g>"#,
+            alpha(0),
+            alpha(1),
+            alpha(2)
+        )
     };
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{SIZE}" height="{SIZE}" viewBox="0 0 24 24">
-        {background}<g fill="none" stroke="{stroke}" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2.5 7l9.5-4.6L21.5 7 12 11.6Z" opacity="{}"/>
-        <path d="{middle}" opacity="{}"/><path d="{bottom}" opacity="{}"/>
-        <path d="{badge}" stroke-width="2.8"/></g></svg>"#,
-        alpha(0),
-        alpha(1),
-        alpha(2)
+        <g fill="none" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round">{layers}</g></svg>"#
     );
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
     let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).context(t!("error.icon"))?;
@@ -304,15 +326,35 @@ mod tests {
     }
 
     #[test]
+    fn windows_layers_use_color_without_a_backplate() {
+        let rgba = pixels(Status::Ready, 0, true).unwrap();
+        let sample = |x: usize, y: usize| -> [u8; 4] {
+            let offset = 4 * (y * SIZE as usize + x);
+            rgba[offset..offset + 4].try_into().unwrap()
+        };
+        // Sample inside the old background and between the lower layers.
+        assert_eq!(sample(6, 6)[3], 0);
+        assert_eq!(sample(18, 28)[3], 0);
+        let [r, g, b, a] = sample(18, 10);
+        assert!(a == 255 && g > r && b > r);
+        let [r, g, b, a] = sample(18, 24);
+        assert!(a == 255 && g > b && b > r);
+        let [r, g, b, a] = sample(18, 32);
+        assert!(a == 255 && b > g && g > r);
+    }
+
+    #[test]
     fn layer_frames_and_badges_are_visually_distinct() {
-        let mut seen = std::collections::HashSet::new();
-        for status in [Status::Ready, Status::Paused, Status::Error] {
-            assert!(seen.insert(pixels(status, 0).unwrap()));
-        }
-        for i in 0..FRAMES {
-            let image = pixels(Status::Syncing, i).unwrap();
-            assert_eq!(image.len(), (SIZE * SIZE * 4) as usize);
-            assert!(seen.insert(image));
+        for color in [false, true] {
+            let mut seen = std::collections::HashSet::new();
+            for status in [Status::Ready, Status::Paused, Status::Error] {
+                assert!(seen.insert(pixels(status, 0, color).unwrap()));
+            }
+            for i in 0..FRAMES {
+                let image = pixels(Status::Syncing, i, color).unwrap();
+                assert_eq!(image.len(), (SIZE * SIZE * 4) as usize);
+                assert!(seen.insert(image));
+            }
         }
     }
 }
