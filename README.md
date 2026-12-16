@@ -33,7 +33,7 @@ Skills Sync is built with Rust and GPUI. Connect your computers with a shared ke
 | Task | How it works |
 | --- | --- |
 | Share skills across profiles | Choose from detected folders or add your own. |
-| Stop syncing a skill on one computer | Turn off its switch in **Manage skills** or select several skills to exclude together. |
+| Stop syncing a skill on one computer | Turn off its switch in Manage skills or select several skills to exclude together. |
 | Find a copy of a skill | See every location and its last modification time, then open the folder from the list. |
 | Delete several skills together | Select skills and review every affected location before confirming. |
 | Recover an earlier edit | Pick the version to restore from the change history. |
@@ -46,7 +46,7 @@ The shared key authenticates the group. Skills Sync has no relay server or NAT t
 
 ## Installation
 
-Choose the installer for your system from [GitHub Releases](https://github.com/owayo/skills-sync/releases). Before updating, quit Skills Sync from the menu bar or notification area with **Quit Skills Sync**.
+Choose the installer for your system from [GitHub Releases](https://github.com/owayo/skills-sync/releases). Before updating, choose “Quit Skills Sync” from the menu bar or notification area.
 
 | Platform | Installer | Destination |
 | --- | --- | --- |
@@ -61,29 +61,29 @@ For a portable copy, extract the macOS `.tar.gz` or Windows `.zip` archive. If n
 
 ## Quickstart
 
-Under **Language** in the sidebar, choose **Auto**, **日本語**, or **English**. Auto uses the first supported language in your system preferences and falls back to English. The choice takes effect immediately and stays on this computer. It does not translate the contents of your skills.
+In the sidebar, set Language to Auto, 日本語, or English. Auto uses the first supported language in your system preferences and falls back to English. The choice takes effect immediately and stays on this computer. It does not translate the contents of your skills.
 
-**The first sync merges the selected folders. After that, edits and deletions travel in both directions.** [Exclude any skills you want to keep local](#exclude-skills) on each computer before starting.
+The first sync merges the selected folders. **After that, edits and deletions travel in both directions.** [Exclude any skills you want to keep local](#exclude-skills) on each computer before starting.
 
-1. On the first computer, select **Sync folders → Add or edit** to choose your folders. To share `~/Tools/skills/review/SKILL.md`, select `~/Tools/skills`.
-2. Select **Create a new group**. Note the group number and select **Start syncing**.
-3. Under **Sync status**, select **Copy join key**. Transfer it to the second computer through a trusted channel.
-4. Check the folders and exclusions on the second computer, copy the key to its clipboard, and select **Paste join key and join**. If the group numbers match, select **Start syncing**.
-5. Check **Sync status → Devices in this group**. The other computer should appear as **Connected**. Skills Sync remembers your settings the next time it starts.
+1. On the first computer, select Sync folders → Add or edit to choose your folders. To share `~/Tools/skills/review/SKILL.md`, select `~/Tools/skills`.
+2. Select “Create a new group”. Note the group number and select “Start syncing”.
+3. Under Sync status, select “Copy join key”. Transfer it to the second computer through a trusted channel.
+4. Check the folders and exclusions on the second computer, copy the key to its clipboard, and select “Paste join key and join”. If the group numbers match, select “Start syncing”.
+5. Check Sync status → Devices in this group. The other computer should appear as “Connected”. Skills Sync remembers your settings the next time it starts.
 
-**Anyone with the key can read, modify, or delete skills, including scripts.** Only add computers you control. If the key leaks, create a new group in **Connections** and use the new key to rejoin from trusted computers. Switching groups preserves local skills and change history.
+**Anyone with the key can read, modify, or delete skills, including scripts.** Only add computers you control. If the key leaks, create a new group in Connections and use the new key to rejoin from trusted computers. Switching groups preserves local skills and change history.
 
 ## Usage
 
 ### Choose sync folders
 
-Skills Sync looks for profiles each time you open **Sync folders → Add or edit**. On Windows, `~` refers to your user home directory.
+Skills Sync looks for profiles each time you open Sync folders → Add or edit. On Windows, `~` refers to your user home directory.
 
 | Source | Folders |
 | --- | --- |
 | Selected by default | [Claude Code](https://code.claude.com/docs/en/skills) at `~/.claude/skills`, [Codex](https://developers.openai.com/codex/skills/) at `~/.agents/skills`, and `~/.codex/skills` if it exists |
 | Additional profiles | The `skills` folder in each `.claude-*`, `.codex-*`, or `.agents-*` profile under your home directory, and under existing directories named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME` |
-| Custom folders | Choose **Add folder** to browse, or **Paste path** to paste an absolute path or one starting with `~/`. |
+| Custom folders | Choose “Add folder” to browse, or “Paste path” to paste an absolute path or one starting with `~/`. |
 
 All selected folders share the same set of skills. For example, selecting `~/.claude-work/skills` and `~/.codex-home/skills` puts each skill in both folders. If a selected profile has no `skills` directory, the app creates one when syncing starts.
 
@@ -91,13 +91,13 @@ Unchecking a folder stops syncing that location and leaves existing copies in pl
 
 ### Exclude skills
 
-Open **Manage skills** from the home screen or **Sync status**. Turn off the switch on a row to mark the skill as **Excluded**. Turn it back on to mark it as **Included**. Changes are saved immediately and the list stays open.
+Open Manage skills from the home screen or Sync status. The switch on each row shows whether a skill is “Included” (on) or “Excluded” (off). Changes are saved immediately and the list stays open.
 
-To change several skills at once, check the boxes on the left and choose **Exclude** or **Include**. **Select all visible** selects every search result, including rows below the fold. Selections persist across searches and bulk actions include hidden selections. Choose **Clear** to clear all checks.
+To change several skills at once, check the boxes on the left and choose “Exclude” or “Include”. Use “Select all visible” to check every search result, including rows below the fold. Selections persist across searches and bulk actions include hidden selections. Choose “Clear” to uncheck every row.
 
-Turn on **Hide excluded** next to **Refresh** to hide excluded skills and clear their checkboxes. Turn it off to show them again. This computer remembers your choice across restarts.
+Turn on “Hide excluded” next to “Refresh” to hide excluded skills and clear their checkboxes. Turn it off to show them again. This computer remembers your choice across restarts.
 
-The **Excluded** view in the sidebar always lists excluded skills, even when hidden from the main list. You can remove an exclusion here even if the skill no longer has a local copy.
+The “Excluded” view in the sidebar always lists excluded skills, even when hidden from the main list. You can remove an exclusion here even if the skill no longer has a local copy.
 
 Exclusions apply to all selected folders on this computer. The app matches the folder name directly under the sync folder, ignoring case. Excluding `review` also excludes `Review`, but `review-extra` still syncs.
 
@@ -105,39 +105,39 @@ For excluded skills, this computer stops sending, receiving, and copying files b
 
 ### Find copies and modification times
 
-Open **Manage skills** from the sync folders panel on the initial screen or from the sidebar after setup. Skills with the same name share one row. Each location shows its file count and the most recent modification time across `SKILL.md` and the supporting files eligible for sync.
+Open Manage skills from the sync folders panel on the initial screen or from the sidebar after setup. Skills with the same name share one row. Each location shows its file count and the most recent modification time across `SKILL.md` and the supporting files eligible for sync.
 
-Next to the search box, choose **Name**, **Newest first**, or **Oldest first**. For skills in multiple locations, the latest timestamp appears in green and determines both the sort order and the date filter. Click a path to open that folder. After editing files outside the app, select **Refresh** to refresh the list.
+Next to the search box, choose “Name”, “Newest first”, or “Oldest first”. For skills in multiple locations, the latest timestamp appears in green and determines both the sort order and the date filter. Click a path to open that folder. After editing files outside the app, select “Refresh” to update the list.
 
-To find skills that have gone unchanged for a while, choose 1, 3, 6, or 12 months under **Last updated** in the sidebar. Use ＋ or − to adjust by one month. The list includes skills last modified on or before the displayed date. For example, choosing three months on May 31 includes updates through the last day of February.
+To find skills that have gone unchanged for a while, choose 1, 3, 6, or 12 months under Last updated in the sidebar. Use ＋ or − to adjust by one month. The list includes skills last modified on or before the displayed date. For example, choosing three months on May 31 includes updates through the last day of February.
 
-Combine this filter with a name search, **Selected**, or **Excluded**. Select **Reset** to clear just the date filter.
+You can use the date filter with a name search or in the “Selected” and “Excluded” views. Select “Reset” to clear just the date filter.
 
 ### Preview SKILL.md
 
-Choose **Preview** on a skill's row to read its `SKILL.md` in a separate window. You can keep searching and selecting skills in the list. Previewing another skill reuses the same window.
+Choose “Preview” on a skill's row to read its `SKILL.md` in a separate window. You can keep searching and selecting skills in the list. Previewing another skill reuses the same window.
 
-The preview starts with the location that has the most recent timestamp in the list. Choose a path at the top to read another copy or click **Open** beside it to open its folder.
+The preview starts with the location that has the most recent timestamp in the list. Choose a path at the top to read another copy or click “Open” beside it to open its folder.
 
-Choose **Source** for the Markdown source or **Refresh** to reload the file after an external edit. Both views show up to the first 256 KiB. Press Esc in the preview to close just that window.
+Choose “Source” to read the raw Markdown. After an external edit, choose “Refresh” to reload the file. Both views show up to the first 256 KiB. Press Esc in the preview to close just that window.
 
 ### Delete multiple skills
 
-In **Manage skills**, check the skills to remove. Choose **Delete…** to review all selected skills and their locations, including those hidden by the current filter. Deletion is disabled if the selection includes skills with unverified locations (Unknown location).
+In Manage skills, check the skills to remove. Choose “Delete…” to review all selected skills and their locations, including those hidden by the current filter. Deletion is disabled if the selection includes skills marked “Unknown location”.
 
-Check the count on the confirmation button, such as **Delete 2 skills**. Selecting it moves each entire local skill folder, including files excluded from sync, to `.skills-sync-trash/<batch-id>/` under its sync folder. This holding area stays local. To undo the deletion, move the skill folder back to its original location.
+Check the count on the confirmation button, such as “Delete 2 skills”. Selecting it moves each entire local skill folder, including files excluded from sync, to `.skills-sync-trash/<batch-id>/` under its sync folder. This holding area stays local. To undo the deletion, move the skill folder back to its original location.
 
 Deletions of synced skills reach other computers. If syncing is paused, the changes propagate when you resume. Deleting an excluded skill keeps the local exclusion rule and leaves copies on other computers intact.
 
 ### Restore a conflicting edit
 
-Skills Sync compares versions and contents file by file. If two computers edit the same file, it uses the contents to choose a common version and saves the other in **History**. With syncing enabled, select **Restore** to restore a version across the group.
+Skills Sync compares versions and contents file by file. If two computers edit the same file, it uses the contents to choose a common version and saves the other in History. With syncing enabled, select “Restore” to apply a saved version across the group.
 
 An edit takes precedence over a conflicting deletion. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
 
 ### Use the tray icon
 
-**Syncing continues when you close the window.** Use the three-layer icon in the macOS menu bar or Windows notification area to check status, pause or resume syncing, or rescan folders.
+Syncing continues when you close the window. Use the three-layer icon in the macOS menu bar or Windows notification area to check status, pause or resume syncing, or rescan folders.
 
 | Icon | Meaning |
 | --- | --- |
@@ -145,7 +145,7 @@ An edit takes precedence over a conflicting deletion. Syncing stops if a previou
 | Pause symbol | Syncing is paused. |
 | Exclamation mark | An error occurred or a deletion needs approval. |
 
-Choose **Open Skills Sync** to reopen the window or **Quit Skills Sync** to quit. On macOS, you can also press ⌘Q while the window is open.
+The tray menu lets you reopen the window with “Open Skills Sync” or exit the app with “Quit Skills Sync”. On macOS, you can also press ⌘Q while the window is open.
 
 ### Run without the tray
 
@@ -173,15 +173,15 @@ Headless mode exits if a folder needs review or a deletion needs approval. Reope
 
 ### Connection settings
 
-Automatic discovery uses IPv4 broadcasts on UDP 43761. Transfers use TCP 43761 with [Noise NNpsk0](https://noiseprotocol.org/noise.html) encryption. If discovery fails, copy the other computer's IPv4 address and select **Connections → Paste IP and connect**. You can specify one address in a private, link-local, or shared address range.
+Automatic discovery uses IPv4 broadcasts on UDP 43761. Transfers use TCP 43761 with [Noise NNpsk0](https://noiseprotocol.org/noise.html) encryption. If discovery fails, copy the other computer's IPv4 address and select Connections → Paste IP and connect. You can specify one address in a private, link-local, or shared address range.
 
 Both computers must be running Skills Sync at the same time to exchange changes. Offline edits sync when they reconnect. The app batches file notifications and periodically scans for missed changes.
 
 ### Start at login
 
-**Start at login** is on by default on the initial screen and in **Connections**. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) on Windows.
+The “Start at login” switch is on by default. You can find it on the initial screen and in Connections. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) on Windows.
 
-Turn the switch off to stop launching at login. If you move the app, start it from the new location, then switch the setting off and back on to update the path. To stop syncing now, choose **Pause**. The pause persists across logins.
+Turn the switch off to stop launching at login. If you move the app, start it from the new location, then switch the setting off and back on to update the path. To stop syncing now, choose “Pause”. The pause persists across logins.
 
 ### Files and limits
 
@@ -197,7 +197,7 @@ The app reports errors for links inside skills, incompatible names, and name col
 
 ### Settings and history on disk
 
-**Skills Sync stores settings and the group key in plain text in `~/.skills-sync/settings.json`.** In that directory, `ledger.json` holds version information and `objects/` stores copies by content. Do not copy this directory to another computer.
+Skills Sync stores settings and the group key in plain text in `~/.skills-sync/settings.json`. In that directory, `ledger.json` holds version information and `objects/` stores copies by content. Do not copy this directory to another computer.
 
 When the history exceeds 2,048 entries, the app retains the newest 1,024 in the active index and moves older index entries to `archive/`. Stored data is not deleted automatically. Monitor available disk space.
 
@@ -219,7 +219,7 @@ On Windows, run `target\release\skills-sync.exe`. On macOS, create `Skills Sync.
 sh packaging/bundle-macos.sh target/release/skills-sync
 ```
 
-You can also run **Desktop builds** in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](packaging/README.md) (Japanese).
+You can also run the Desktop builds workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](packaging/README.md) (Japanese).
 
 ### Tests
 
