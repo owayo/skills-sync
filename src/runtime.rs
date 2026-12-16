@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Context, Result, ensure};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use crate::{
     activity::Activity,
     engine::Engine,
     model::{Backup, Catalog, Exclusions, now, valid_hash},
-    network::Network,
+    network::{Network, NetworkIssue},
     storage::{management::Removal, save_json, watched_path},
     wire::Snapshot,
 };
@@ -35,11 +36,8 @@ impl Layout {
         let home = env::var_os("SKILLS_SYNC_HOME")
             .map(PathBuf::from)
             .or_else(env::home_dir)
-            .context("ホームフォルダが見つかりません")?;
-        ensure!(
-            home.is_absolute(),
-            "ホームフォルダは絶対パスで指定してください"
-        );
+            .context(msg("error.home_missing"))?;
+        ensure!(home.is_absolute(), msg("error.home_absolute"));
         let name = env::var("COMPUTERNAME")
             .or_else(|_| env::var("HOSTNAME"))
             .unwrap_or_else(|_| {
@@ -118,13 +116,15 @@ impl Layout {
 
     pub fn save(&self, settings: &Settings) -> Result<()> {
         settings.validate_key()?;
-        ensure!(!settings.folders.is_empty(), "同期フォルダを選んでください");
+        ensure!(!settings.folders.is_empty(), msg("error.choose_sync"));
         save_json(&self.data.join("settings.json"), settings)
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub language: crate::i18n::Language,
     #[serde(default = "start_by_default")]
     pub auto_start: bool,
     pub key: String,
@@ -146,6 +146,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             key: String::new(),
+            language: Default::default(),
             auto_start: start_by_default(),
             enabled: false,
             manual: None,
@@ -166,7 +167,7 @@ impl Settings {
     }
 
     fn secret(&self) -> Result<[u8; 32]> {
-        ensure!(valid_hash(&self.key), "参加キーが不正です");
+        ensure!(valid_hash(&self.key), msg("error.invalid_key"));
         Ok(*blake3::Hash::from_hex(&self.key)?.as_bytes())
     }
 
@@ -191,7 +192,7 @@ impl Settings {
         };
         ensure!(
             valid_hash(key) && settings.invite() == text,
-            "参加キーをコピーしてから貼り付けてください"
+            msg("error.copy_key")
         );
         Ok(settings.key)
     }
@@ -206,8 +207,8 @@ pub struct Report {
     pub skipped: usize,
     pub checked: u64,
     pub changed: usize,
-    pub error: Option<String>,
-    pub network_error: Option<String>,
+    pub error: Option<Arc<anyhow::Error>>,
+    pub network_error: Option<NetworkIssue>,
     pub pending_delete: Option<(String, usize)>,
 }
 
@@ -243,7 +244,7 @@ impl Worker {
                         }
                         Err(e) => {
                             *output.lock().unwrap() = Some(Report {
-                                error: Some(format!("{e:#}")),
+                                error: Some(Arc::new(e)),
                                 ..Default::default()
                             });
                         }
@@ -253,9 +254,9 @@ impl Worker {
                     Ok(Command::Configure(next)) => settings = next,
                     Ok(Command::Remove(request, reply)) => {
                         let result = if settings.enabled {
-                            Err(anyhow::anyhow!("同期エラーを解消してから削除してください"))
+                            Err(anyhow::anyhow!(msg("error.resolve_sync")))
                         } else if !settings.key.is_empty() && request.roots != settings.folders {
-                            Err(anyhow::anyhow!("同期フォルダが変更されました"))
+                            Err(anyhow::anyhow!(msg("error.roots_changed")))
                         } else {
                             let _moving = events.begin();
                             request.move_to_trash()
@@ -275,7 +276,7 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
-        let (sender, _) = self.channel.as_ref().context("同期は終了しました")?;
+        let (sender, _) = self.channel.as_ref().context(msg("error.stopped"))?;
         sender.send(command)?;
         Ok(())
     }
@@ -453,7 +454,7 @@ fn run(
                 }
             }
             Err(e) => {
-                report.error = Some(format!("{e:#}"));
+                report.error = Some(Arc::new(e));
                 restore = None;
             }
         }

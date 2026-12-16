@@ -1,3 +1,4 @@
+use rust_i18n::t;
 use std::{
     cell::Cell,
     fs,
@@ -71,7 +72,7 @@ pub fn launch(init: Result<Session>, login: bool) {
                     notice: None,
                     failure: result
                         .err()
-                        .map(|e| format!("トレイアイコンを表示できません  {e}")),
+                        .map(|e| t!("error.tray", error = e).into_owned()),
                 }
             }))
         });
@@ -146,9 +147,9 @@ pub fn launch(init: Result<Session>, login: bool) {
                     app.tick(&mut pulse, cx);
                     let status = Status::current(&app.settings, &app.report, app.busy);
                     if let Some(icon) = &mut tray
-                        && let Err(e) = icon.refresh(status)
+                        && let Err(e) = icon.refresh(status, app.settings.language)
                     {
-                        app.failure = Some(format!("トレイアイコンを更新できません  {e}"));
+                        app.failure = Some(t!("error.tray_update", error = e).into_owned());
                         cx.notify();
                     }
                 });
@@ -211,7 +212,7 @@ fn show(screen: &Entity<Screen>, cx: &mut App) {
         let screen = screen.clone();
         cx.spawn(async move |cx| {
             if let Err(error) = ready.await {
-                eprintln!("画面の準備に失敗しました  {error}");
+                eprintln!("{}", t!("error.window_setup", error = error));
                 return;
             }
             cx.update(|cx| open_window(&screen, cx));
@@ -236,6 +237,6 @@ fn open_window(screen: &Entity<Screen>, cx: &mut App) {
         },
         |_, _| screen.clone(),
     )
-    .expect("ウィンドウを開けません");
+    .unwrap_or_else(|error| panic!("{}  {error}", t!("error.window")));
     cx.activate(true);
 }

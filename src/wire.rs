@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use snow::{Builder, TransportState};
@@ -52,7 +53,7 @@ impl Snapshot {
         serde_json::to_writer(&mut hash, &catalog)?;
         ensure!(
             hash.count() <= MAX_MESSAGE as u64,
-            "ファイル一覧が大きすぎます"
+            msg("error.catalog_size")
         );
         let digest = hash.finalize().to_hex().to_string();
         Ok(Self {
@@ -126,7 +127,7 @@ impl Connection {
                 let packet = read_packet(&mut stream, &mut buffer)?;
                 ensure!(
                     handshake.read_message(packet, &mut plain)? == 0,
-                    "接続手順が異なります"
+                    msg("error.protocol")
                 );
             }
         }
@@ -140,13 +141,19 @@ impl Connection {
     }
 
     fn send(&mut self, data: &[u8]) -> Result<()> {
-        ensure!(self.active.load(Ordering::Acquire), "同期を停止しました");
+        ensure!(
+            self.active.load(Ordering::Acquire),
+            msg("error.sync_stopped")
+        );
         let n = self.cipher.write_message(data, &mut self.buffer)?;
         write_packet(&mut self.stream, &self.buffer[..n])
     }
 
     fn receive(&mut self) -> Result<&[u8]> {
-        ensure!(self.active.load(Ordering::Acquire), "同期を停止しました");
+        ensure!(
+            self.active.load(Ordering::Acquire),
+            msg("error.sync_stopped")
+        );
         let packet = read_packet(&mut self.stream, &mut self.buffer)?;
         let n = self.cipher.read_message(packet, &mut self.plain)?;
         Ok(&self.plain[..n])
@@ -154,7 +161,7 @@ impl Connection {
 
     fn send_json(&mut self, data: &impl Serialize) -> Result<()> {
         let encoded = serde_json::to_vec(data)?;
-        ensure!(encoded.len() <= MAX_MESSAGE, "送信サイズ超過");
+        ensure!(encoded.len() <= MAX_MESSAGE, msg("error.send_limit"));
         for chunk in encoded.chunks(CHUNK) {
             self.send(chunk)?;
         }
@@ -168,7 +175,10 @@ impl Connection {
             if data.is_empty() {
                 break;
             }
-            ensure!(bytes.len() + data.len() <= MAX_MESSAGE, "受信サイズ超過");
+            ensure!(
+                bytes.len() + data.len() <= MAX_MESSAGE,
+                msg("error.receive_limit")
+            );
             bytes.extend_from_slice(data);
         }
         Ok(serde_json::from_slice(&bytes)?)
@@ -186,7 +196,7 @@ impl Connection {
         for hash in requested {
             ensure!(
                 offered.contains(&hash) && valid_hash(&hash),
-                "一覧にないファイルの要求"
+                msg("error.unknown_file")
             );
             let mut file = File::open(local.objects.join(hash))?;
             loop {
@@ -224,7 +234,7 @@ impl Connection {
                 if bytes.is_empty() {
                     break;
                 }
-                ensure!(bytes.len() as u64 <= remaining, "ファイルサイズ超過");
+                ensure!(bytes.len() as u64 <= remaining, msg("error.oversized"));
                 temp.write_all(bytes)?;
                 hash.update(bytes);
                 remaining -= bytes.len() as u64;
@@ -264,9 +274,9 @@ pub fn exchange(
             && hello.id != local.hello.id
             && hello.name.len() <= 256
             && !hello.name.chars().any(char::is_control),
-        "不正な端末情報"
+        msg("error.device")
     );
-    ensure!(valid_hash(&hello.digest), "一覧のハッシュが不正です");
+    ensure!(valid_hash(&hello.digest), msg("error.digest"));
     if hello.digest == local.hello.digest {
         return Ok(Update {
             hello,

@@ -1,12 +1,16 @@
 use anyhow::{Context as _, Result};
 use resvg::{tiny_skia, usvg};
+use rust_i18n::t;
 use std::time::{Duration, Instant};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
-use crate::runtime::{Report, Settings};
+use crate::{
+    i18n::Language,
+    runtime::{Report, Settings},
+};
 
 const FRAME_MS: u64 = 100;
 const FRAMES: usize = 12;
@@ -45,16 +49,16 @@ impl Status {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Setup => "初期設定待ち",
-            Self::Starting => "準備中",
-            Self::Ready => "同期待機中",
-            Self::Syncing => "同期中",
-            Self::Paused => "一時停止中",
-            Self::Approval => "削除の承認待ち",
-            Self::Error => "同期エラー",
-            Self::NetworkError => "接続エラー",
+            Self::Setup => t!("status.setup"),
+            Self::Starting => t!("status.starting"),
+            Self::Ready => t!("status.ready"),
+            Self::Syncing => t!("status.syncing"),
+            Self::Paused => t!("status.paused"),
+            Self::Approval => t!("status.approval"),
+            Self::Error => t!("status.error"),
+            Self::NetworkError => t!("status.network"),
         }
     }
 }
@@ -99,6 +103,9 @@ pub fn next_action() -> Option<Action> {
 pub struct Tray {
     icon: TrayIcon,
     title: MenuItem,
+    open: MenuItem,
+    quit: MenuItem,
+    language: Option<Language>,
     toggle: MenuItem,
     scan: MenuItem,
     status: Option<Status>,
@@ -111,16 +118,18 @@ impl Tray {
         // The native menu handles clicks. Do not queue unused mouse-move events.
         TrayIconEvent::set_event_handler(Some(|_| {}));
         let title = MenuItem::new("Skills Sync", false, None);
-        let toggle = MenuItem::with_id("toggle", "同期を一時停止", false, None);
-        let scan = MenuItem::with_id("scan", "フォルダを再確認", false, None);
+        let toggle = MenuItem::with_id("toggle", t!("tray.pause"), false, None);
+        let scan = MenuItem::with_id("scan", t!("tray.scan"), false, None);
+        let open = MenuItem::with_id("open", t!("tray.open"), true, None);
+        let quit = MenuItem::with_id("quit", t!("tray.quit"), true, None);
         let menu = Menu::with_items(&[
             &title,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("open", "Skills Sync を開く", true, None),
+            &open,
             &toggle,
             &scan,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("quit", "Skills Sync を終了", true, None),
+            &quit,
         ])?;
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -136,6 +145,9 @@ impl Tray {
         Ok(Self {
             icon: builder.build()?,
             title,
+            open,
+            quit,
+            language: None,
             toggle,
             scan,
             status: None,
@@ -146,16 +158,21 @@ impl Tray {
         })
     }
 
-    pub fn refresh(&mut self, status: Status) -> Result<()> {
-        if self.status != Some(status) {
+    pub fn refresh(&mut self, status: Status, language: Language) -> Result<()> {
+        if self.status != Some(status) || self.language != Some(language) {
+            if self.language != Some(language) {
+                self.open.set_text(t!("tray.open"));
+                self.quit.set_text(t!("tray.quit"));
+                self.scan.set_text(t!("tray.scan"));
+            }
             let text = format!("Skills Sync  ·  {}", status.label());
             self.icon.set_tooltip(Some(&text))?;
             self.title.set_text(&text);
             self.toggle.set_enabled(status != Status::Setup);
             self.toggle.set_text(if status == Status::Paused {
-                "同期を再開"
+                t!("tray.resume")
             } else {
-                "同期を一時停止"
+                t!("tray.pause")
             });
             self.scan
                 .set_enabled(!matches!(status, Status::Setup | Status::Paused));
@@ -174,6 +191,7 @@ impl Tray {
         self.icon.set_icon_templated(Some(image))?;
         #[cfg(windows)]
         self.icon.set_icon(Some(image))?;
+        self.language = Some(language);
         self.status = Some(status);
         Ok(())
     }
@@ -231,7 +249,7 @@ fn pixels(status: Status, frame: usize) -> Result<Vec<u8>> {
         alpha(2)
     );
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
-    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).context("アイコンを作成できません")?;
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).context(t!("error.icon"))?;
     resvg::render(
         &tree,
         tiny_skia::Transform::identity(),
@@ -277,9 +295,9 @@ mod tests {
         report.checked = 1;
         assert_eq!(state(&settings, &report, false), Status::Ready);
         assert_eq!(state(&settings, &report, true), Status::Syncing);
-        report.network_error = Some("offline".into());
+        report.network_error = Some(crate::network::NetworkIssue::Discovery("offline".into()));
         assert_eq!(state(&settings, &report, false), Status::NetworkError);
-        report.error = Some("failed".into());
+        report.error = Some(std::sync::Arc::new(anyhow::anyhow!("failed")));
         assert_eq!(state(&settings, &report, true), Status::Error);
         report.pending_delete = Some(("pending".into(), 10));
         assert_eq!(state(&settings, &report, true), Status::Approval);

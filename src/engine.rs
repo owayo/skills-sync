@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
 use std::{
@@ -32,8 +33,8 @@ pub fn canonical_roots(paths: &[PathBuf], create: bool) -> Result<Vec<PathBuf>> 
         }
         let root = path
             .canonicalize()
-            .with_context(|| format!("フォルダが見つかりません  {}", path.display()))?;
-        ensure!(root.is_dir(), "フォルダではありません  {}", root.display());
+            .with_context(|| msg("error.folder_missing").with(path.display()))?;
+        ensure!(root.is_dir(), msg("error.not_folder").with(root.display()));
         if roots.contains(&root) {
             continue;
         }
@@ -41,11 +42,11 @@ pub fn canonical_roots(paths: &[PathBuf], create: bool) -> Result<Vec<PathBuf>> 
             !roots
                 .iter()
                 .any(|other: &PathBuf| root.starts_with(other) || other.starts_with(&root)),
-            "同期先が入れ子になっています"
+            msg("error.nested")
         );
         roots.push(root);
     }
-    ensure!(!roots.is_empty(), "同期先がありません");
+    ensure!(!roots.is_empty(), msg("error.no_roots"));
     Ok(roots)
 }
 
@@ -123,19 +124,18 @@ impl Engine {
                 ..Default::default()
             }
         };
-        ensure!(valid_hash(&ledger.device), "端末 ID が不正です");
+        ensure!(valid_hash(&ledger.device), msg("error.device_id"));
         let mut detached = detach_excluded(data, &mut ledger)?;
         detached |= apply_exclusions(&mut ledger, &excluded);
         validate(&ledger.catalog)?;
         let mut bindings = std::collections::BTreeMap::new();
         for path in paths {
-            ensure!(path.is_absolute(), "絶対パスが必要です");
+            ensure!(path.is_absolute(), msg("error.absolute"));
             check_root(path)?;
             if let Some(previous) = ledger.bindings.get(path) {
                 ensure!(
                     path.canonicalize().as_ref().ok() == Some(previous),
-                    "同期先が消えたかリンクが変わりました  {}",
-                    path.display()
+                    msg("error.missing_root").with(path.display())
                 );
             } else {
                 fs::create_dir_all(path)?;
@@ -157,7 +157,7 @@ impl Engine {
             roots
                 .iter()
                 .all(|p| !base.starts_with(p) && !p.starts_with(&base)),
-            "保存領域と同期先が重なっています"
+            msg("error.storage_overlap")
         );
         let mut scanner = Scanner::default();
         scanner.excluded = excluded;
@@ -189,13 +189,10 @@ impl Engine {
     // Confirm only the live files in the selected skills. Other deletions
     // discovered on the next scan must still pass the normal volume guard.
     pub fn remove_skills(&self, request: &Removal) -> Result<String> {
-        ensure!(
-            self.pending_delete.is_none(),
-            "保留中の削除を先に確認してください"
-        );
+        ensure!(self.pending_delete.is_none(), msg("error.pending"));
         ensure!(
             canonical_roots(&request.roots, false)? == self.roots,
-            "同期フォルダが変更されました"
+            msg("error.roots_changed")
         );
         let keys = request.keys();
         let approved: Vec<_> = self
@@ -230,7 +227,7 @@ impl Engine {
             let scan = self
                 .scanner
                 .scan(root, &self.objects, &self.ledger.catalog, &old)
-                .with_context(|| format!("同期先を確認してください  {}", root.display()))?;
+                .with_context(|| msg("error.check_root").with(root.display()))?;
             let actor =
                 blake3::hash(format!("{}:{}", self.ledger.device, root.display()).as_bytes())
                     .to_hex()
@@ -242,7 +239,7 @@ impl Engine {
                 let skill = name.split('/').next().unwrap().to_lowercase();
                 ensure!(
                     !scan.skipped.contains(&skill),
-                    "管理中のスキルがリンク等に変わりました  {name}"
+                    msg("error.skill_link").with(name)
                 );
                 if current != old.get(name) && current != parent.and_then(|p| p.value.as_ref()) {
                     next.merge(name, Version::edit(parent, &actor, current.cloned())?)?;
@@ -265,9 +262,12 @@ impl Engine {
         if let Some(backup) = restore {
             ensure!(
                 !self.scanner.excluded.matches(&backup.path),
-                "除外を解除してから復元してください"
+                msg("error.excluded_restore")
             );
-            ensure!(self.ledger.history.contains(backup), "履歴が見つかりません");
+            ensure!(
+                self.ledger.history.contains(backup),
+                msg("error.no_history")
+            );
             let edit = Version::edit(
                 next.catalog.get(&backup.path),
                 &next.device,
@@ -294,7 +294,7 @@ impl Engine {
             let token = deletion_token(&removed)?;
             if approval != Some(&token) {
                 self.pending_delete = Some((token, removed.len()));
-                anyhow::bail!("大量の削除を保留しています。同期先を確認してください");
+                anyhow::bail!(msg("error.mass_delete"));
             }
         }
         // Journal the desired catalog and pre-write observations together.
@@ -320,7 +320,7 @@ impl Engine {
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());
                 install(root, &self.objects, name, current, target)
-                    .with_context(|| format!("書き込みを保留しました  {name}"))?;
+                    .with_context(|| msg("error.write_pending").with(name))?;
                 let observed = Arc::make_mut(observed);
                 match target {
                     Some(blob) => {

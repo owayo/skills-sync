@@ -25,6 +25,11 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$stage/AppIcon.icns"
 install -m 644 "$stage/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
+for language in en ja; do
+    resources="$bundle/Contents/Resources/$language.lproj"
+    mkdir -p "$resources"
+    install -m 644 "packaging/$language.lproj/InfoPlist.strings" "$resources/"
+done
 install -m 755 "$binary" "$bundle/Contents/MacOS/skills-sync"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$bundle"
 # Finder caches the icon when an existing bundle is rebuilt in place.

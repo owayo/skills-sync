@@ -28,7 +28,7 @@ impl Document {
     fn read(location: &Location) -> Result<Self> {
         let (text, truncated) = location.read_skill_preview()?;
         let clean = text.trim_start_matches('\u{feff}');
-        ensure!(!clean.trim().is_empty(), "SKILL.md は空です");
+        ensure!(!clean.trim().is_empty(), t!("error.empty"));
         let blocks = markdown::parse(clean);
         let mut lines = vec![0];
         lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
@@ -72,7 +72,7 @@ impl Document {
 enum Content {
     Loading { _task: Task<()> },
     Ready(Rc<Document>),
-    Failed(String),
+    Failed(anyhow::Error),
 }
 
 const MIN_WIDTH: f32 = 500.;
@@ -116,7 +116,7 @@ pub(super) struct Preview {
 
 impl Preview {
     pub(super) fn open(skill: &Skill, home: &Path, parent: &Window, cx: &mut App) -> Result<()> {
-        let latest = last_modified(skill).context("保存先が見つかりません")?;
+        let latest = last_modified(skill).context(t!("error.location_missing"))?;
         let copy = skill
             .locations
             .iter()
@@ -183,7 +183,7 @@ impl Preview {
                         preview.list.reset(doc.count(preview.source));
                         Content::Ready(Rc::new(doc))
                     }
-                    Err(err) => Content::Failed(err.to_string()),
+                    Err(err) => Content::Failed(err),
                 };
                 cx.notify();
             });
@@ -212,7 +212,7 @@ impl Preview {
             let active = j == self.copy;
             let color = if active { TEAL } else { MUTED };
             let date = DateTime::<Local>::from(location.modified)
-                .format("%Y/%m/%d %H:%M")
+                .format(&t!("date.medium"))
                 .to_string();
             let path = folders::display(&self.home, &location.display.join("SKILL.md"));
             let tab = row()
@@ -238,7 +238,7 @@ impl Preview {
                 .flex_shrink_0()
                 .hover(|d| d.bg(rgb(0xe5ebf2)))
                 .child(icon("folder", 15., TEAL))
-                .child(bold("開く", 12., TEAL))
+                .child(bold(t!("preview.open"), 12., TEAL))
                 .id(("open-preview-folder", j))
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -267,25 +267,23 @@ impl Preview {
             Content::Loading { .. } => {
                 body.items_center()
                     .justify_center()
-                    .child(label("読み込んでいます…", 14., MUTED))
+                    .child(label(t!("preview.loading"), 14., MUTED))
             }
             Content::Failed(message) => body
                 .items_center()
                 .justify_center()
                 .gap_2()
                 .p_6()
-                .child(bold("SKILL.md を表示できません", 16., INK))
-                .child(label(message.clone(), 14., MUTED)),
+                .child(bold(t!("preview.failed"), 16., INK))
+                .child(label(message.to_string(), 14., MUTED)),
             Content::Ready(doc) => {
                 let doc = doc.clone();
                 let source = self.source;
                 body.when(doc.truncated, |d| {
                     d.child(
                         label(
-                            format!(
-                                "先頭の {} KiB までを表示しています",
-                                Location::PREVIEW_LIMIT / 1024
-                            ),
+                            t!("preview.limit", limit = Location::PREVIEW_LIMIT / 1024)
+                                .into_owned(),
                             13.,
                             0x8a530c,
                         )
@@ -325,7 +323,7 @@ impl Render for Preview {
                 .gap_1()
                 .rounded_lg()
                 .bg(rgb(0xe5ebf2));
-            for (source, title) in [(false, "プレビュー"), (true, "原文")] {
+            for (source, title) in [(false, t!("preview.view")), (true, t!("preview.source"))] {
                 let active = source == self.source;
                 let segment = row()
                     .h_full()
@@ -334,16 +332,19 @@ impl Render for Preview {
                     .when(active, |d| d.bg(rgb(TEAL)))
                     .when(!active, |d| d.hover(|d| d.bg(rgb(WHITE))))
                     .child(bold(title, 13., if active { WHITE } else { INK }));
-                modes = modes.child(segment.id(title).cursor_pointer().on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.set_source(source);
-                        cx.notify();
-                    },
-                )));
+                modes = modes.child(
+                    segment
+                        .id(("preview-mode", source as usize))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.set_source(source);
+                            cx.notify();
+                        })),
+                );
             }
             header = header.child(modes);
         }
-        let refresh = button_body("更新", "sync", false)
+        let refresh = button_body(t!("common.refresh"), "sync", false)
             .id("reload-preview")
             .cursor_pointer()
             .on_click(cx.listener(|view, _, _, cx| view.load_copy(view.copy, cx)));

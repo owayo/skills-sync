@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -83,8 +84,7 @@ pub fn check_root(path: &Path) -> Result<()> {
                 || name.eq_ignore_ascii_case(".system")
                 || name.eq_ignore_ascii_case(".trash")
                 || name.eq_ignore_ascii_case(".skills-sync-trash")),
-            "管理用フォルダは同期先に選択できません  {}",
-            dir.display()
+            msg("error.reserved").with(dir.display())
         );
     }
     Ok(())
@@ -122,7 +122,7 @@ pub fn check_path(path: &str) -> Result<()> {
         path.len() <= 1024
             && (2..=32).contains(&path.split('/').count())
             && path.nfc().eq(path.chars()),
-        "対象外のパス  {path}"
+        msg("error.excluded_path").with(path)
     );
     for (i, name) in path.split('/').enumerate() {
         let base = name
@@ -146,7 +146,7 @@ pub fn check_path(path: &str) -> Result<()> {
                 && !name.ends_with(['.', ' '])
                 && !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
                 && !name.chars().any(char::is_control),
-            "Win / Mac で使えない名前  {path}"
+            msg("error.invalid_name").with(path)
         );
     }
     Ok(())
@@ -212,12 +212,12 @@ fn skill_directories(root: &Path) -> Result<Vec<PathBuf>> {
 // including a junction created after the directory was scanned.
 fn destination(root: &Path, relative: &str) -> Result<PathBuf> {
     check_path(relative)?;
-    ensure!(root.canonicalize()? == root, "同期先が変更されました");
+    ensure!(root.canonicalize()? == root, msg("error.changed_root"));
     let mut dest = root.to_path_buf();
     for part in relative.split('/') {
         dest.push(part);
         if let Some(meta) = metadata(&dest)? {
-            ensure!(!linked(&meta), "リンクを経由する書き込みを中止  {relative}");
+            ensure!(!linked(&meta), msg("error.link_write").with(relative));
         }
     }
     Ok(dest)
@@ -237,14 +237,14 @@ fn executable(_: &Metadata, previous: Option<&Blob>) -> bool {
 fn digest(reader: impl Read) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let n = io::copy(&mut reader.take(MAX_SIZE + 1), &mut hasher)?;
-    ensure!(n <= MAX_SIZE, "512 MiB の上限を超えています");
+    ensure!(n <= MAX_SIZE, msg("error.file_limit"));
     Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub fn seal(file: NamedTempFile, objects: &Path, blob: &Blob, hash: &str) -> Result<()> {
     ensure!(
         file.as_file().metadata()?.len() == blob.size && hash == blob.hash,
-        "ファイルの検証に失敗しました"
+        msg("error.verification")
     );
     file.as_file().sync_data()?;
     file.persist(objects.join(&blob.hash))?;
@@ -282,7 +282,7 @@ impl Scanner {
         catalog: &Catalog,
         previous: &Tree,
     ) -> Result<Scan> {
-        ensure!(root.canonicalize()? == root, "同期先のリンクが変わりました");
+        ensure!(root.canonicalize()? == root, msg("error.link_changed"));
         let mut scan = Scan::default();
         let mut pending = vec![(root.to_owned(), String::new())];
         while let Some((dir, prefix)) = pending.pop() {
@@ -291,7 +291,7 @@ impl Scanner {
                 let name: String = item
                     .file_name()
                     .into_string()
-                    .map_err(|_| anyhow::anyhow!("ファイル名を読み取れません"))?
+                    .map_err(|_| anyhow::anyhow!(msg("error.filename")))?
                     .nfc()
                     .collect();
                 if ignored(&name, prefix.is_empty())
@@ -327,17 +327,14 @@ impl Scanner {
                 }
                 let relative = format!("{prefix}/{name}");
                 check_path(&relative)?;
-                ensure!(
-                    !linked(&meta),
-                    "スキル内のリンクを確認してください  {relative}"
-                );
+                ensure!(!linked(&meta), msg("error.check_link").with(relative));
                 if meta.is_dir() {
                     pending.push((path, relative));
                     continue;
                 }
                 ensure!(
                     meta.is_file() && meta.len() <= MAX_SIZE,
-                    "通常ファイル以外または 512 MiB 超  {relative}"
+                    msg("error.unsupported_file").with(relative)
                 );
                 let previous = catalog.get(&relative).and_then(|v| v.value.as_ref());
                 let blob = self.capture(&path, &meta, objects, previous)?;
@@ -345,7 +342,7 @@ impl Scanner {
                     std::sync::Arc::make_mut(&mut scan.files)
                         .insert(relative.clone(), blob)
                         .is_none(),
-                    "同名のファイル  {relative}"
+                    msg("error.duplicate").with(relative)
                 );
             }
         }
@@ -385,8 +382,7 @@ impl Scanner {
         let after = path.symlink_metadata()?;
         ensure!(
             !linked(&after) && after.len() == meta.len() && after.modified()? == modified,
-            "保存中です  {}",
-            path.display()
+            msg("error.saving").with(path.display())
         );
         self.cache.insert(path.into(), (modified, blob.clone()));
         Ok(blob)
@@ -404,7 +400,7 @@ fn verify(path: &Path, expected: Option<&Blob>) -> Result<()> {
         {
             Ok(())
         }
-        _ => bail!("別の編集を検出しました。再確認します  {}", path.display()),
+        _ => bail!(msg("error.concurrent").with(path.display())),
     }
 }
 
@@ -416,7 +412,7 @@ pub fn install(
     after: Option<&Blob>,
 ) -> Result<()> {
     let path = destination(root, relative)?;
-    let parent = path.parent().context("保存先がありません")?;
+    let parent = path.parent().context(msg("error.no_destination"))?;
     if let Some(blob) = after {
         fs::create_dir_all(parent)?;
         let mut temp = NamedTempFile::new_in(parent)?;
@@ -425,7 +421,7 @@ pub fn install(
         temp.flush()?;
         ensure!(
             n == blob.size && digest(File::open(temp.path())?)? == blob.hash,
-            "保存データ破損  {relative}"
+            msg("error.corrupt").with(relative)
         );
         #[cfg(unix)]
         {

@@ -310,10 +310,7 @@ impl Dashboard {
         window: &Window,
         cx: &mut Context<Screen>,
     ) -> Result<()> {
-        let manager = self
-            .manager
-            .as_mut()
-            .context("スキル管理を開いてください")?;
+        let manager = self.manager.as_mut().context(t!("error.open_manager"))?;
         if manager.removing.is_some() || manager.loading.is_some() {
             return Ok(());
         }
@@ -384,9 +381,9 @@ impl Dashboard {
                     manager.list.scroll_to(top);
                 }
                 let message = if excluded {
-                    format!("この PC で {changed} 件を同期から除外しました。ファイルは残ります。")
+                    counted!("skills.excluded_notice", changed)
                 } else {
-                    format!("この PC で {changed} 件の除外を解除しました。")
+                    counted!("skills.included_notice", changed)
                 };
                 self.notice = Some((message, now() + 4));
                 return Ok(());
@@ -396,17 +393,14 @@ impl Dashboard {
                 return Ok(());
             }
             Edit::Review => {
-                ensure!(
-                    rows.can_delete(),
-                    "保存先を確認できるスキルだけを選択してください"
-                );
+                ensure!(rows.can_delete(), t!("error.known_only"));
                 rows.reviewing = true;
             }
             Edit::Cancel => rows.reviewing = false,
             Edit::Confirm => {
                 ensure!(
                     rows.reviewing && rows.can_delete(),
-                    "削除対象を確認してください"
+                    t!("error.review_delete")
                 );
                 let request = Removal {
                     roots: self.settings.folders.clone(),
@@ -426,10 +420,7 @@ impl Dashboard {
         manager.refilter(&self.settings);
         let cleared = selected - manager.rows.selected.len();
         if cleared > 0 {
-            self.notice = Some((
-                format!("非表示にした {cleared} 件の選択を解除しました。"),
-                now() + 4,
-            ));
+            self.notice = Some((counted!("skills.deselected_notice", cleared), now() + 4));
         }
         Ok(())
     }
@@ -451,7 +442,7 @@ impl Dashboard {
         let result = match result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("削除結果を取得できませんでした"))
+                Err(anyhow::anyhow!(t!("error.delete_result")))
             }
             Ok(result) => result,
         };
@@ -462,10 +453,7 @@ impl Dashboard {
             self.failure = Some(format!("{error:#}"));
         } else {
             let n = rows.selected.len();
-            self.notice = Some((
-                format!("{n} 件を削除し、元のフォルダの .skills-sync-trash に退避しました。"),
-                now() + 8,
-            ));
+            self.notice = Some((counted!("skills.deleted", n), now() + 8));
             let keys: BTreeSet<_> = rows.selected.iter().map(|&i| &rows.skills[i].key).collect();
             std::sync::Arc::make_mut(&mut self.report.skills)
                 .retain(|(n, _)| !keys.contains(&skill_key(n)));
@@ -533,17 +521,17 @@ impl Manager {
             )
             .child(label(
                 if skill.locations.is_empty() {
-                    "保存先未確認".to_string()
+                    t!("skills.unknown").to_string()
                 } else {
-                    format!("{} か所", skill.locations.len())
+                    counted!("skills.locations", skill.locations.len())
                 },
                 12.,
                 MUTED,
             ));
         let state = if excluded {
-            "除外中"
+            t!("skills.excluded")
         } else {
-            "同期対象"
+            t!("skills.included")
         };
         let mut header = row().gap_3();
         header = if review {
@@ -568,7 +556,7 @@ impl Manager {
                             .flex_shrink_0()
                             .hover(|d| d.bg(rgb(0xe2f2ee)))
                             .child(icon("search", 15., TEAL))
-                            .child(bold("プレビュー", 12., TEAL)),
+                            .child(bold(t!("preview.view"), 12., TEAL)),
                         Action::Manage(Edit::Preview(i)),
                         cx,
                     ))
@@ -601,7 +589,7 @@ impl Manager {
         for (j, location) in skill.locations.iter().enumerate() {
             let path = folders::display(&app.layout.home, &location.display);
             let time = DateTime::<Local>::from(location.modified)
-                .format("%Y/%m/%d %H:%M:%S")
+                .format(&t!("date.long"))
                 .to_string();
             let line = row()
                 .gap_2()
@@ -611,7 +599,7 @@ impl Manager {
                 .hover(|d| d.bg(rgb(0xe9eef5)))
                 .child(icon("folder", 15., TEAL))
                 .child(label(path, 13., TEAL).min_w_0().flex_1())
-                .child(label(format!("{} ファイル", location.files), 12., MUTED).flex_shrink_0())
+                .child(label(counted!("skills.files", location.files), 12., MUTED).flex_shrink_0())
                 .child(
                     if skill.locations.len() > 1 && Some(location.modified) == latest {
                         bold(time, 12., TEAL)
@@ -642,17 +630,17 @@ impl Manager {
             .bg(rgb(WHITE));
         if self.loading.is_some() || rows.visible.is_empty() {
             let msg = if self.loading.is_some() {
-                "保存先と更新日時を確認しています…"
+                t!("skills.scanning")
             } else if !rows.query.is_empty() || rows.inactive_months > 0 {
-                "該当するスキルがありません"
+                t!("skills.no_results")
             } else {
                 match rows.scope {
-                    Scope::Selected => "選択中のスキルはありません",
-                    Scope::Excluded => "この PC に除外中のスキルはありません",
+                    Scope::Selected => t!("skills.no_selection"),
+                    Scope::Excluded => t!("skills.none_excluded"),
                     Scope::All if settings.hide_excluded_skills && !rows.skills.is_empty() => {
-                        "すべてのスキルが除外中です"
+                        t!("skills.all_excluded")
                     }
-                    Scope::All => "同期フォルダにスキルが見つかりません",
+                    Scope::All => t!("skills.empty"),
                 }
             };
             return body
@@ -667,7 +655,7 @@ impl Manager {
                         && settings.excluded_skills.names().len() > 0,
                     |d| {
                         d.child(button(
-                            "除外中も表示",
+                            t!("skills.show_excluded"),
                             "layers",
                             false,
                             Action::Manage(Edit::HideExcluded(false)),
@@ -684,15 +672,19 @@ impl Manager {
             .flex_shrink_0()
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(bold(format!("{} 件", rows.visible.len()), 13., MUTED))
+            .child(bold(
+                counted!("skills.count", rows.visible.len()),
+                13.,
+                MUTED,
+            ))
             .when(!rows.reviewing, |bar| {
                 bar.child(clickable(
                     "select-all",
                     bold(
                         if all {
-                            "表示中の選択を解除"
+                            t!("skills.deselect_visible")
                         } else {
-                            "表示中をすべて選択"
+                            t!("skills.select_visible")
                         },
                         13.,
                         TEAL,
@@ -704,7 +696,7 @@ impl Manager {
                 ))
             })
             .child(div().flex_1())
-            .child(label("保存先ごとの最終更新日時", 12., MUTED));
+            .child(label(t!("skills.modified"), 12., MUTED));
         body = body.child(header);
         body.child(
             list(
@@ -734,9 +726,9 @@ impl Manager {
             .flex_shrink_0()
             .bg(rgb(0xe5ebf2));
         for (order, title) in [
-            (Order::Name, "名前順"),
-            (Order::Newest, "更新が新しい順"),
-            (Order::Oldest, "更新が古い順"),
+            (Order::Name, t!("sort.name")),
+            (Order::Newest, t!("sort.newest")),
+            (Order::Oldest, t!("sort.oldest")),
         ] {
             let active = self.rows.order == order;
             let segment = row()
@@ -747,7 +739,7 @@ impl Manager {
                 .when(!active, |d| d.hover(|d| d.bg(rgb(WHITE))))
                 .child(bold(title, 13., if active { WHITE } else { INK }));
             options = options.child(clickable(
-                title,
+                ("sort", order as usize),
                 segment,
                 Action::Manage(Edit::Sort(order)),
                 cx,
@@ -761,11 +753,11 @@ impl Manager {
         let set = |n| Action::Manage(Edit::InactiveMonths(n));
         let heading = row()
             .justify_between()
-            .child(bold("更新なしの期間", 13., LIGHT))
+            .child(bold(t!("filter.inactive"), 13., LIGHT))
             .when(months > 0, |d| {
                 d.child(clickable(
                     "reset-months",
-                    bold("解除", 13., MINT).hover(|d| d.underline()),
+                    bold(t!("filter.clear"), 13., MINT).hover(|d| d.underline()),
                     set(0),
                     cx,
                 ))
@@ -788,7 +780,11 @@ impl Manager {
                     .rounded_md()
                     .bg(rgb(if on { MINT } else { 0x263b54 }))
                     .when(!on, |d| d.hover(|d| d.bg(rgb(0x334d69))))
-                    .child(bold(format!("{n}か月"), 13., if on { NAVY } else { WHITE }));
+                    .child(bold(
+                        t!("filter.preset", n = n).into_owned(),
+                        13.,
+                        if on { NAVY } else { WHITE },
+                    ));
                 presets = presets.child(clickable(("months", n as usize), body, set(n), cx));
             }
             filter = filter.child(presets);
@@ -803,9 +799,9 @@ impl Manager {
             clickable(text, body, set(n), cx)
         };
         let value = if months == 0 {
-            "指定なし".into()
+            t!("filter.any").into()
         } else {
-            format!("{months}か月以上")
+            t!("filter.months", months = months).into_owned()
         };
         filter
             .child(
@@ -819,11 +815,13 @@ impl Manager {
                     .child(bold(value, 13., WHITE))
                     .child(step("＋", months.saturating_add(1))),
             )
-            .children(
-                self.rows
-                    .cutoff()
-                    .map(|date| label(format!("{} 以前", date.format("%Y/%m/%d")), 12., MINT)),
-            )
+            .children(self.rows.cutoff().map(|date| {
+                label(
+                    t!("filter.before", date = date.format(&t!("date.short"))).into_owned(),
+                    12.,
+                    MINT,
+                )
+            }))
     }
 
     fn rail(&self, app: &Dashboard, cx: &Context<Screen>) -> Div {
@@ -836,27 +834,39 @@ impl Manager {
             .p_6()
             .gap_2()
             .child(brand())
-            .child(div().h_8());
+            .child(div().h_4());
         if rows.reviewing {
             return rail
-                .child(bold("削除するスキル", 15., LIGHT))
-                .child(bold(format!("{} 件", rows.selected.len()), 30., WHITE))
+                .child(bold(t!("deletion.heading"), 15., LIGHT))
+                .child(bold(
+                    counted!("skills.count", rows.selected.len()),
+                    30.,
+                    WHITE,
+                ))
                 .child(label(
-                    format!("この PC の {} か所", rows.copies()),
+                    counted!("skills.local_locations", rows.copies()),
                     14.,
                     LIGHT,
                 ));
         }
         let excluded = app.settings.excluded_skills.names().len();
         let (name, count) = if app.settings.hide_excluded_skills {
-            ("同期対象", rows.skills.len().saturating_sub(excluded))
+            (
+                t!("skills.included"),
+                rows.skills.len().saturating_sub(excluded),
+            )
         } else {
-            ("すべて", rows.skills.len())
+            (t!("skills.all"), rows.skills.len())
         };
         for (scope, name, symbol, count) in [
             (Scope::All, name, "layers", count),
-            (Scope::Selected, "選択中", "check", rows.selected.len()),
-            (Scope::Excluded, "除外中", "filter", excluded),
+            (
+                Scope::Selected,
+                t!("skills.selected"),
+                "check",
+                rows.selected.len(),
+            ),
+            (Scope::Excluded, t!("skills.excluded"), "filter", excluded),
         ] {
             let active = rows.scope == scope;
             let color = if active { MINT } else { LIGHT };
@@ -871,10 +881,16 @@ impl Manager {
                 .child(bold(name, 14., color))
                 .child(div().flex_1())
                 .child(bold(count.to_string(), 13., color));
-            rail = rail.child(clickable(name, tab, Action::Manage(Edit::Scope(scope)), cx));
+            rail = rail.child(clickable(
+                ("scope", scope as usize),
+                tab,
+                Action::Manage(Edit::Scope(scope)),
+                cx,
+            ));
         }
         rail.child(self.inactivity_filter(cx))
             .child(div().flex_1())
+            .child(app.language_picker(cx))
             .child(clickable(
                 "back-from-management",
                 row()
@@ -886,9 +902,9 @@ impl Manager {
                     .child(icon("back", 17., MINT))
                     .child(bold(
                         if app.settings.key.is_empty() {
-                            "ホームに戻る"
+                            t!("nav.back_home")
                         } else {
-                            "同期状況へ戻る"
+                            t!("nav.back_overview")
                         },
                         14.,
                         WHITE,
@@ -913,24 +929,26 @@ impl Manager {
     fn review(&self, app: &Dashboard) -> Div {
         let excluded = self.selected_exclusions(app);
         let synced = self.rows.selected.len() - excluded;
-        let mut notice = if synced == 0 || app.settings.key.is_empty() {
-            "この PC の保存先からのみ削除します。".to_string()
+        let notice = if synced == 0 || app.settings.key.is_empty() {
+            t!("deletion.local").to_string()
         } else if app.settings.enabled {
-            format!("同期対象の {synced} 件は、ほかの PC にも削除が反映されます。")
+            counted!("deletion.synced", synced)
         } else {
-            format!("同期を再開すると、同期対象の {synced} 件の削除がほかの PC にも反映されます。")
+            counted!("deletion.paused", synced)
         };
+        let mut notices = vec![notice];
         if excluded > 0 {
             if !app.settings.key.is_empty() && synced > 0 {
-                notice.push_str(&format!(
-                    "除外中の {excluded} 件はこの PC からだけ削除します。"
-                ));
+                notices.push(counted!("deletion.excluded", excluded));
             }
-            notice.push_str("削除後も除外設定は残ります。");
+            notices.push(t!("deletion.keep").into_owned());
         }
-        stack().gap_2().child(bold("選択したスキルを削除しますか？", 23., INK))
-            .child(label("下記の保存先からフォルダごと削除します。この PC では、同期対象外のファイルも含めて各同期フォルダの .skills-sync-trash に退避します。", 13., MUTED))
-            .child(bold(notice,13.,RED).p_3().rounded_lg().bg(rgb(0xffeee9)))
+        let notice = notices.join(" ");
+        stack()
+            .gap_2()
+            .child(bold(t!("deletion.confirm"), 23., INK))
+            .child(label(t!("deletion.detail"), 13., MUTED))
+            .child(bold(notice, 13., RED).p_3().rounded_lg().bg(rgb(0xffeee9)))
     }
 
     fn footer(&self, app: &Dashboard, cx: &Context<Screen>) -> Div {
@@ -938,7 +956,7 @@ impl Manager {
         let total = rows.selected.len();
         let footer = row().h(px(44.)).gap_2().flex_shrink_0();
         if self.removing.is_some() {
-            return footer.child(label("削除しています…", 14., MUTED));
+            return footer.child(label(t!("deletion.progress"), 14., MUTED));
         }
         if rows.reviewing {
             // Keep confirmation away from the click that opened the review.
@@ -954,12 +972,12 @@ impl Manager {
                         .bg(rgb(RED))
                         .hover(|s| s.bg(rgb(0x932c24)))
                         .child(icon("trash", 16., WHITE))
-                        .child(bold(format!("{total} 件を削除する"), 13., WHITE)),
+                        .child(bold(counted!("deletion.submit", total), 13., WHITE)),
                     Action::Manage(Edit::Confirm),
                     cx,
                 ))
                 .child(button(
-                    "キャンセル",
+                    t!("common.cancel"),
                     "close",
                     false,
                     Action::Manage(Edit::Cancel),
@@ -980,11 +998,15 @@ impl Manager {
             .child(
                 row()
                     .gap_2()
-                    .child(bold(format!("{total} 件を選択"), 14., TEAL))
+                    .child(bold(
+                        t!("skills.selection", total = total).into_owned(),
+                        14.,
+                        TEAL,
+                    ))
                     .when(total > 0 && ready, |d| {
                         d.child(clickable(
                             "clear-selection",
-                            label("選択解除", 12., MUTED).hover(|d| d.underline()),
+                            label(t!("skills.clear"), 12., MUTED).hover(|d| d.underline()),
                             Action::Manage(Edit::ClearSelection),
                             cx,
                         ))
@@ -993,9 +1015,10 @@ impl Manager {
             .when(total > 0, |d| {
                 let copies = rows.copies();
                 let detail = if hidden > 0 {
-                    format!("{copies} か所・うち非表示 {hidden} 件")
+                    let locations = counted!("skills.locations", copies);
+                    t!("skills.hidden", locations = locations, hidden = hidden).into_owned()
                 } else {
-                    format!("この PC の {copies} か所")
+                    counted!("skills.local_locations", copies)
                 };
                 d.child(label(detail, 12., MUTED))
             });
@@ -1017,11 +1040,11 @@ impl Manager {
         };
         footer
             .child(selection)
-            .child(change("同期から除外", total - excluded, true))
-            .child(change("除外を解除", excluded, false))
+            .child(change(&t!("skills.exclude"), total - excluded, true))
+            .child(change(&t!("skills.include"), excluded, false))
             .child(div().w(px(1.)).h(px(26.)).bg(rgb(LINE)))
             .child(batch_button(
-                "削除…".into(),
+                t!("skills.delete").into(),
                 Edit::Review,
                 ready && rows.can_delete(),
                 cx,
@@ -1029,19 +1052,19 @@ impl Manager {
     }
 
     fn guidance(&self, app: &Dashboard) -> Div {
-        if let Some(error) = app.failure.as_ref().or(app.report.error.as_ref()) {
-            return label(error.clone(), 13., RED).truncate();
+        if let Some(error) = app.sync_error() {
+            return label(error, 13., RED).truncate();
         }
         if let Some((msg, _)) = &app.notice {
             return label(msg.clone(), 13., TEAL).truncate();
         }
         let rows = &self.rows;
         let text = if !rows.selected.is_empty() && !rows.can_delete() {
-            "保存先未確認のスキルは除外設定のみ変更できます。削除するには選択から外してください。"
+            t!("skills.unknown_hint")
         } else if rows.order != Order::Name || rows.inactive_months > 0 {
-            "保存先が複数ある場合は、最も新しい更新日時を基準にします。"
+            t!("skills.latest_hint")
         } else {
-            "各行のスイッチでこの PC の同期対象を切り替えます。チェックで複数選択できます。"
+            t!("skills.hint")
         };
         label(text, 13., MUTED)
     }
@@ -1059,7 +1082,7 @@ impl Manager {
                 .child(
                     row()
                         .gap_2()
-                        .child(bold("スキル管理", 24., INK).flex_1())
+                        .child(bold(t!("nav.skills"), 24., INK).flex_1())
                         .when(rows.scope != Scope::Excluded, |d| {
                             let hide = app.settings.hide_excluded_skills;
                             d.child(clickable(
@@ -1070,14 +1093,14 @@ impl Manager {
                                     .h(px(40.))
                                     .rounded_lg()
                                     .hover(|d| d.bg(rgb(0xe5ebf2)))
-                                    .child(bold("除外中を非表示", 13., INK))
+                                    .child(bold(t!("skills.hide_excluded"), 13., INK))
                                     .child(switch(hide)),
                                 Action::Manage(Edit::HideExcluded(!hide)),
                                 cx,
                             ))
                         })
                         .child(button(
-                            "更新",
+                            t!("common.refresh"),
                             "sync",
                             false,
                             Action::Manage(Edit::Refresh),

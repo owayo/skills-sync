@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,7 +120,7 @@ pub fn valid_hash(s: &str) -> bool {
 }
 
 pub fn validate(catalog: &Catalog) -> Result<()> {
-    ensure!(catalog.len() <= 50_000, "ファイル数の上限を超えています");
+    ensure!(catalog.len() <= 50_000, msg("error.files_limit"));
     let mut spellings = BTreeMap::new();
     let mut total = 0;
     for (path, version) in catalog {
@@ -131,34 +132,34 @@ pub fn validate(catalog: &Catalog) -> Result<()> {
                     .clock
                     .iter()
                     .all(|(id, n)| valid_hash(id) && *n > 0 && *n < u64::MAX),
-            "版情報が不正です"
+            msg("error.invalid_version")
         );
         if let Some(blob) = &version.value {
             ensure!(
                 valid_hash(&blob.hash) && blob.size <= crate::storage::MAX_SIZE,
-                "不正なファイル情報"
+                msg("error.invalid_file")
             );
             total += blob.size;
-            ensure!(total <= 8_u64 << 30, "合計サイズが 8 GiB を超えています");
+            ensure!(total <= 8_u64 << 30, msg("error.size_limit"));
             // Reject aliases at every path component, including parent folders.
             for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
                 let prefix = &path[..end];
                 let previous = spellings.entry(prefix.to_lowercase()).or_insert(prefix);
                 ensure!(
                     *previous == prefix,
-                    "ファイル名が衝突しています  {previous} / {prefix}"
+                    msg("error.path_collision").with(format!("{previous} / {prefix}"))
                 );
                 if end != path.len() {
                     ensure!(
                         !catalog.get(prefix).is_some_and(|v| v.value.is_some()),
-                        "ファイルとフォルダの重複  {prefix}"
+                        msg("error.path_overlap").with(prefix)
                     );
                 }
             }
             let skill = path.split('/').next().unwrap();
             ensure!(
                 catalog.contains_key(&format!("{skill}/SKILL.md")),
-                "スキル外のファイル  {path}"
+                msg("error.outside_skill").with(path)
             );
         }
     }
@@ -175,7 +176,7 @@ impl Version {
         let tick = clock.entry(actor.to_owned()).or_default();
         *tick = tick
             .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("版番号の上限です"))?;
+            .ok_or_else(|| anyhow::anyhow!(msg("error.version_limit")))?;
         Ok(Self { clock, value })
     }
 }
@@ -188,7 +189,7 @@ impl Ledger {
             if covers(&old.clock, &incoming.clock) {
                 ensure!(
                     old.clock != incoming.clock || old.value == incoming.value,
-                    "同じ版に異なる内容  {path}"
+                    msg("error.different_data").with(path)
                 );
                 return Ok(());
             }

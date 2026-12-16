@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use crate::runtime::{Layout, Settings};
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -12,9 +13,9 @@ pub fn save(layout: &Layout, previous: &Settings, next: &Settings) -> Result<()>
         return layout.save(next);
     }
     let exe = std::env::current_exe()?;
-    register(&layout.home, &exe, next.auto_start).context("自動起動を設定できませんでした")?;
+    register(&layout.home, &exe, next.auto_start).context(msg("error.start_login"))?;
     if let Err(error) = layout.save(next) {
-        register(&layout.home, &exe, before).context("自動起動の変更を元に戻せませんでした")?;
+        register(&layout.home, &exe, before).context(msg("error.undo_login"))?;
         return Err(error);
     }
     Ok(())
@@ -35,7 +36,7 @@ fn register(home: &Path, exe: &Path, enable: bool) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(&agents)?;
     let job = serde_json::json!({
         "Label": ID,
-        "ProgramArguments": [exe.to_str().context("アプリのパスを読み取れません")?, "--login"],
+        "ProgramArguments": [exe.to_str().context(msg("error.exe_path"))?, "--login"],
         "AssociatedBundleIdentifiers": [ID],
         "RunAtLoad": true,
     });
@@ -50,12 +51,9 @@ fn register(_: &Path, exe: &Path, enable: bool) -> Result<()> {
     use windows_registry::CURRENT_USER;
     let key = CURRENT_USER.create(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
     if enable {
-        let path = exe.to_str().context("アプリのパスを読み取れません")?;
+        let path = exe.to_str().context(msg("error.exe_path"))?;
         let command = format!("\"{path}\" --login");
-        anyhow::ensure!(
-            command.encode_utf16().count() < 260,
-            "アプリのパスが長すぎます"
-        );
+        anyhow::ensure!(command.encode_utf16().count() < 260, msg("error.long_path"));
         key.set_string(ID, command)?;
     } else if let Err(e) = key.remove_value(ID)
         && e.code().0 != 0x80070002u32 as i32

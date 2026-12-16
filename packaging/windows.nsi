@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 !include "MUI2.nsh"
 !include "WordFunc.nsh"
 !include "x64.nsh"
@@ -31,9 +31,16 @@ VIAddVersionKey "LegalCopyright" "Skills Sync contributors"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Japanese"
 
+LangString Require64 ${LANG_ENGLISH} "Skills Sync requires 64-bit Windows."
+LangString Require64 ${LANG_JAPANESE} "Skills Sync には 64 ビット版の Windows が必要です。"
+LangString NewerInstalled ${LANG_ENGLISH} "A newer version of Skills Sync is installed."
+LangString NewerInstalled ${LANG_JAPANESE} "新しいバージョンの Skills Sync がすでにインストールされています。"
+LangString CloseApp ${LANG_ENGLISH} "Quit Skills Sync from the notification area and retry."
+LangString CloseApp ${LANG_JAPANESE} "通知領域から Skills Sync を終了して、もう一度お試しください。"
+
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "Skills Sync requires 64-bit Windows." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "$(Require64)" /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
@@ -41,7 +48,7 @@ Function .onInit
   ${If} $0 != ""
     ${VersionCompare} "$0" "${VERSION}" $1
     ${If} $1 == 1
-      MessageBox MB_OK|MB_ICONSTOP "A newer version of Skills Sync is installed." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "$(NewerInstalled)" /SD IDOK
       Abort
     ${EndIf}
   ${EndIf}
@@ -56,7 +63,7 @@ FunctionEnd
     FileClose $0
     Goto done
   locked:
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Quit Skills Sync from the notification area and retry." /SD IDCANCEL IDRETRY check
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseApp)" /SD IDCANCEL IDRETRY check
     Abort
   done:
 !macroend

@@ -1,8 +1,10 @@
+use crate::i18n::{Language, counted};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, ClipboardItem, Context, Div, FontWeight, SharedString, Window, div, img, prelude::*, px,
     rgb,
 };
+use rust_i18n::t;
 use std::{fs::File, net::Ipv4Addr};
 
 use crate::{
@@ -37,15 +39,16 @@ enum Page {
     Connection,
 }
 const PAGES: [(Page, &str, &str); 4] = [
-    (Page::Overview, "home", "同期状況"),
-    (Page::Skills, "layers", "スキル管理"),
-    (Page::History, "history", "変更履歴"),
-    (Page::Connection, "key", "接続設定"),
+    (Page::Overview, "home", "nav.overview"),
+    (Page::Skills, "layers", "nav.skills"),
+    (Page::History, "history", "nav.history"),
+    (Page::Connection, "key", "nav.connection"),
 ];
 
 #[derive(Clone)]
 enum Action {
     Manage(management::Edit),
+    Language(Language),
     AutoStart,
     EditFolders,
     Pick,
@@ -152,11 +155,11 @@ fn brand() -> Div {
 }
 fn elapsed(timestamp: u64) -> String {
     match now().saturating_sub(timestamp) {
-        0..=2 => "たった今".into(),
-        s @ 3..=59 => format!("{s} 秒前"),
-        s @ 60..=3599 => format!("{} 分前", s / 60),
-        s @ 3600..=86399 => format!("{} 時間前", s / 3600),
-        s => format!("{} 日前", s / 86400),
+        0..=2 => t!("time.now").into(),
+        s @ 3..=59 => t!("time.seconds", count = s).into_owned(),
+        s @ 60..=3599 => t!("time.minutes", count = s / 60).into_owned(),
+        s @ 3600..=86399 => t!("time.hours", count = s / 3600).into_owned(),
+        s => counted!("time.days", s / 86400),
     }
 }
 
@@ -181,16 +184,17 @@ fn clickable(
 }
 
 fn button(
-    text: &'static str,
+    text: impl Into<SharedString>,
     symbol: &'static str,
     primary: bool,
     action: Action,
     cx: &Context<Screen>,
 ) -> impl IntoElement {
-    clickable(text, button_body(text, symbol, primary), action, cx)
+    let text = text.into();
+    clickable(text.clone(), button_body(text, symbol, primary), action, cx)
 }
 
-fn button_body(text: &'static str, symbol: &'static str, primary: bool) -> Div {
+fn button_body(text: impl Into<SharedString>, symbol: &'static str, primary: bool) -> Div {
     let (base, ink, edge, hover) = if primary {
         (TEAL, WHITE, TEAL, 0x066759)
     } else {
@@ -215,7 +219,7 @@ impl Dashboard {
         crate::startup::save(&self.layout, &self.settings, &settings)?;
         self.worker
             .send(Command::Configure(settings.clone()))
-            .context("同期を再開できません")?;
+            .context(t!("error.resume"))?;
         self.settings = settings;
         self.proposed = None;
         self.offset = 0;
@@ -243,7 +247,23 @@ impl Dashboard {
         };
         match action {
             Action::Manage(edit) => {
-                self.manage(edit, window.context("ウィンドウがありません")?, cx)?
+                self.manage(edit, window.context(t!("error.no_window"))?, cx)?
+            }
+            Action::Language(language) => {
+                if self.settings.language != language {
+                    // Language is local to this computer. Do not restart the sync worker.
+                    let next = Settings {
+                        language,
+                        ..self.settings.clone()
+                    };
+                    self.layout.save(&next)?;
+                    self.settings = next;
+                    if let Some(proposal) = &mut self.proposed {
+                        proposal.language = language;
+                    }
+                    language.apply();
+                    cx.refresh_windows();
+                }
             }
             Action::AutoStart => {
                 let mut next = self.settings.clone();
@@ -296,7 +316,7 @@ impl Dashboard {
                     files: false,
                     directories: true,
                     multiple: true,
-                    prompt: Some("同期フォルダを追加".into()),
+                    prompt: Some(t!("folders.picker").into()),
                 });
                 cx.spawn(async move |this, cx| {
                     let result = prompt.await;
@@ -311,9 +331,7 @@ impl Dashboard {
                                     .err()
                                     .map(|e| e.to_string()),
                                 Ok(Ok(None)) => None,
-                                _ => Some(
-                                    "フォルダを選択できません。パスを貼り付けてください。".into(),
-                                ),
+                                _ => Some(t!("error.picker").into()),
                             };
                             cx.notify();
                         }
@@ -326,7 +344,7 @@ impl Dashboard {
                 self.manager = if page == Page::Skills {
                     Some(Box::new(management::Manager::start(
                         &self.settings,
-                        window.context("ウィンドウがありません")?,
+                        window.context(t!("error.no_window"))?,
                         cx,
                     )))
                 } else {
@@ -352,7 +370,7 @@ impl Dashboard {
             }
             Action::Cancel => self.proposed = None,
             Action::Accept => {
-                self.configure(self.proposed.clone().context("グループが未選択です")?)?
+                self.configure(self.proposed.clone().context(t!("error.no_group"))?)?
             }
             Action::Toggle => self.configure(Settings {
                 enabled: !self.settings.enabled,
@@ -360,26 +378,20 @@ impl Dashboard {
             })?,
             Action::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.settings.invite()));
-                self.notice = Some((
-                    "参加キーをコピーしました。信頼できる PC にだけ渡してください。".into(),
-                    now() + 5,
-                ));
+                self.notice = Some((t!("group.copied").into(), now() + 5));
             }
             Action::Scan => {
                 self.worker.send(Command::Scan)?;
-                self.notice = Some(("フォルダの再確認を依頼しました。".into(), now() + 3));
+                self.notice = Some((t!("overview.scan_requested").into(), now() + 3));
             }
             Action::Direct | Action::Clear => {
                 let manual = if matches!(action, Action::Direct) {
-                    let ip: Ipv4Addr = clipboard(cx)
-                        .trim()
-                        .parse()
-                        .context("相手の IPv4 アドレスをコピーしてください")?;
+                    let ip: Ipv4Addr = clipboard(cx).trim().parse().context(t!("error.copy_ip"))?;
                     ensure!(
                         ip.is_private()
                             || ip.is_link_local()
                             || matches!(ip.octets(), [100, 64..=127, _, _]),
-                        "プライベート、リンクローカル、共有アドレス範囲の IPv4 を指定してください"
+                        t!("error.ip")
                     );
                     Some(ip)
                 } else {
@@ -391,14 +403,50 @@ impl Dashboard {
                 })?;
             }
             Action::Restore(backup) => {
-                ensure!(self.settings.enabled, "同期を再開してください");
+                ensure!(self.settings.enabled, t!("error.resume_first"));
                 self.worker.send(Command::Restore(backup))?;
-                self.notice = Some(("選んだ版の復元を依頼しました。".into(), now() + 3));
+                self.notice = Some((t!("history.requested").into(), now() + 3));
             }
             Action::Approve(token) => self.worker.send(Command::Approve(token))?,
             Action::Open(index) => cx.open_with_system(&self.settings.folders[index]),
         }
         Ok(())
+    }
+
+    fn language_picker(&self, cx: &Context<Screen>) -> Div {
+        let mut choices = row().h(px(34.)).rounded_lg().bg(rgb(0x263b54)).p(px(3.));
+        for (choice, name) in [
+            (Language::System, t!("language.auto")),
+            (Language::Ja, "日本語".into()),
+            (Language::En, "English".into()),
+        ] {
+            let selected = choice == self.settings.language;
+            let tab = row()
+                .h_full()
+                .flex_1()
+                .justify_center()
+                .rounded_md()
+                .when(selected, |d| d.bg(rgb(MINT)))
+                .when(!selected, |d| d.hover(|s| s.bg(rgb(0x334d69))))
+                .child(bold(name, 12., if selected { NAVY } else { WHITE }));
+            choices = choices.child(clickable(
+                ("language", choice as usize),
+                tab,
+                Action::Language(choice),
+                cx,
+            ));
+        }
+        stack()
+            .gap_1()
+            .flex_shrink_0()
+            .child(label(t!("language.label"), 12., LIGHT))
+            .child(choices)
+    }
+
+    fn sync_error(&self) -> Option<String> {
+        self.failure
+            .clone()
+            .or_else(|| self.report.error.as_ref().map(|e| format!("{e:#}")))
     }
 
     fn sidebar(&self, cx: &Context<Screen>) -> Div {
@@ -425,14 +473,10 @@ impl Dashboard {
                     .child(
                         stack()
                             .mt_3()
-                            .child(bold("いつものスキルを", 26., WHITE))
-                            .child(bold("どの PC でも。", 26., WHITE)),
+                            .child(bold(t!("home.headline"), 26., WHITE))
+                            .child(bold(t!("home.subhead"), 26., WHITE)),
                     )
-                    .child(label(
-                        "同じ参加キーを使う PC 間で、スキルの変更を自動で同期します。",
-                        14.,
-                        LIGHT,
-                    )),
+                    .child(label(t!("home.description"), 14., LIGHT)),
             );
         } else {
             rail = rail.child(div().h_8());
@@ -447,18 +491,19 @@ impl Dashboard {
                     .when(selected, |d| d.bg(rgb(0x263b54)))
                     .hover(|d| d.bg(rgb(0x2a405c)))
                     .child(icon(symbol, 18., ink))
-                    .child(bold(title, 14., ink));
+                    .child(bold(t!(title), 14., ink));
                 rail = rail.child(clickable(title, tab, Action::Page(page), cx));
             }
             rail = rail.child(div().flex_1());
         }
-        rail.child(
+        rail.child(self.language_picker(cx)).child(
             stack()
+                .mt_2()
                 .border_t_1()
                 .border_color(rgb(0x334462))
                 .pt_4()
                 .gap_1()
-                .child(label("この PC", 12., LIGHT))
+                .child(label(t!("home.computer"), 12., LIGHT))
                 .child(
                     row()
                         .gap_2()
@@ -469,8 +514,9 @@ impl Dashboard {
     }
 
     fn edit_folders(&self, draft: &Folders, cx: &Context<Screen>) -> Div {
-        let mut list = card().child(bold("同期するフォルダを選択", 19., INK))
-            .child(label("選択したフォルダのスキルをグループ内で共有します。チェックを外しても、その場所のファイルは残ります。", 13., MUTED));
+        let mut list = card()
+            .child(bold(t!("folders.title"), 19., INK))
+            .child(label(t!("folders.description"), 13., MUTED));
         for (i, path) in draft.candidates.iter().enumerate() {
             let selected = draft.selected.contains(path);
             let entry = row()
@@ -482,39 +528,41 @@ impl Dashboard {
                 .child(label(folders::display(&self.layout.home, path), 14., INK).flex_1());
             list = list.child(clickable(("choice", i), entry, Action::Select(i), cx));
         }
-        list.child(label(
-            "追加する場合は、各スキルの親フォルダを指定します。",
-            13.,
-            MUTED,
-        ))
-        .child(
-            row()
-                .flex_wrap()
-                .gap_2()
-                .child(button("フォルダを追加", "plus", false, Action::Pick, cx))
-                .child(button("パスを貼り付け", "copy", false, Action::Paste, cx)),
-        )
-        .child(
-            row()
-                .gap_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .child(button(
-                    "選択を適用",
-                    "folder",
-                    true,
-                    Action::ApplyFolders,
-                    cx,
-                ))
-                .child(button(
-                    "キャンセル",
-                    "history",
-                    false,
-                    Action::CloseFolders,
-                    cx,
-                )),
-        )
+        list.child(label(t!("folders.hint"), 13., MUTED))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(t!("folders.add"), "plus", false, Action::Pick, cx))
+                    .child(button(
+                        t!("folders.paste"),
+                        "copy",
+                        false,
+                        Action::Paste,
+                        cx,
+                    )),
+            )
+            .child(
+                row()
+                    .gap_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(button(
+                        t!("folders.apply"),
+                        "folder",
+                        true,
+                        Action::ApplyFolders,
+                        cx,
+                    ))
+                    .child(button(
+                        t!("common.cancel"),
+                        "history",
+                        false,
+                        Action::CloseFolders,
+                        cx,
+                    )),
+            )
     }
 
     fn folders(&self, cx: &Context<Screen>) -> Div {
@@ -522,17 +570,23 @@ impl Dashboard {
         let mut body = card().child(
             row()
                 .gap_2()
-                .child(bold("同期フォルダ", 15., INK).flex_1())
-                .child(button("追加・変更", "plus", false, Action::EditFolders, cx)),
+                .child(bold(t!("folders.heading"), 15., INK).flex_1())
+                .child(button(
+                    t!("folders.edit"),
+                    "plus",
+                    false,
+                    Action::EditFolders,
+                    cx,
+                )),
         );
         for (index, path) in self.settings.folders.iter().enumerate() {
             let short = folders::display(&self.layout.home, path);
             let name = if short.starts_with("~/.claude") {
-                "Claude Code"
+                "Claude Code".into()
             } else if short.starts_with("~/.codex") || short.starts_with("~/.agents") {
-                "Codex"
+                "Codex".into()
             } else {
-                "カスタム"
+                t!("folders.custom")
             };
             let item = row()
                 .gap_3()
@@ -550,65 +604,63 @@ impl Dashboard {
                 body.child(item)
             };
         }
-        body.child(label(
-            "同じ場所を指すフォルダはひとつにまとめます。",
-            12.,
-            MUTED,
-        ))
-        .child(
-            row()
-                .gap_3()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .pt_3()
-                .child(icon("filter", 17., TEAL))
-                .child(
-                    label(
-                        if excluded == 0 {
-                            "この PC で同期するスキルを選べます。".to_string()
-                        } else {
-                            format!("この PC で {excluded} 件を同期から除外中")
-                        },
-                        13.,
-                        MUTED,
+        body.child(label(t!("folders.duplicates"), 12., MUTED))
+            .child(
+                row()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .pt_3()
+                    .child(icon("filter", 17., TEAL))
+                    .child(
+                        label(
+                            if excluded == 0 {
+                                t!("folders.choose").to_string()
+                            } else {
+                                counted!("folders.excluded", excluded)
+                            },
+                            13.,
+                            MUTED,
+                        )
+                        .flex_1(),
                     )
-                    .flex_1(),
-                )
-                .child(button(
-                    "スキル管理",
-                    "layers",
-                    false,
-                    Action::Page(Page::Skills),
-                    cx,
-                )),
-        )
+                    .child(button(
+                        t!("nav.skills"),
+                        "layers",
+                        false,
+                        Action::Page(Page::Skills),
+                        cx,
+                    )),
+            )
     }
 
     fn pairing(&self, cx: &Context<Screen>) -> Div {
         if let Some(proposal) = &self.proposed {
-            return card().child(bold(format!("グループ  {}", proposal.fingerprint()), 18., INK))
-                .child(label("この PC と参加中の PC のスキルを統合します。以後、変更と削除が双方向に反映されます。既存の別の版は変更履歴に残ります。", 14., MUTED))
-                .child(label("参加キーを持つ人はスクリプトも変更できます。信頼できる PC だけで使ってください。", 13., TEAL))
-                .child(row().gap_3()
-                    .child(button("同期を開始", "sync", true, Action::Accept, cx))
-                    .child(button("キャンセル", "history", false, Action::Cancel, cx)));
+            return card()
+                .child(bold(
+                    t!("group.name", id = proposal.fingerprint()).into_owned(),
+                    18.,
+                    INK,
+                ))
+                .child(label(t!("group.confirm"), 14., MUTED))
+                .child(label(t!("group.warning"), 13., TEAL))
+                .child(
+                    row()
+                        .gap_3()
+                        .child(button(t!("group.start"), "sync", true, Action::Accept, cx))
+                        .child(button(
+                            t!("common.cancel"),
+                            "history",
+                            false,
+                            Action::Cancel,
+                            cx,
+                        )),
+                );
         }
         stack()
             .gap_3()
-            .child(button(
-                "新しいグループを作成",
-                "plus",
-                true,
-                Action::Create,
-                cx,
-            ))
-            .child(button(
-                "参加キーを貼り付けて参加",
-                "join",
-                false,
-                Action::Join,
-                cx,
-            ))
+            .child(button(t!("group.create"), "plus", true, Action::Create, cx))
+            .child(button(t!("group.join"), "join", false, Action::Join, cx))
     }
 
     fn login_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
@@ -619,19 +671,23 @@ impl Dashboard {
             .child(
                 stack()
                     .flex_1()
-                    .child(bold("PC 起動時に開始", 14., INK))
+                    .child(bold(t!("startup.label"), 14., INK))
                     .child(label(
                         if cfg!(target_os = "macos") {
-                            "ログイン時はメニューバーにアイコンだけを表示します。"
+                            t!("startup.mac")
                         } else {
-                            "ログイン時は通知領域にアイコンだけを表示します。"
+                            t!("startup.windows")
                         },
                         12.,
                         MUTED,
                     )),
             )
             .child(bold(
-                if on { "オン" } else { "オフ" },
+                if on {
+                    t!("common.on")
+                } else {
+                    t!("common.off")
+                },
                 13.,
                 if on { TEAL } else { MUTED },
             ))
@@ -640,14 +696,22 @@ impl Dashboard {
     }
 
     fn welcome(&self, cx: &Context<Screen>) -> Div {
-        stack().gap_5()
-            .child(stack().gap_2().child(bold("同期をはじめる", 26., INK))
-                .child(label("最初の PC でグループを作成します。2 台目以降は、最初の PC でコピーした参加キーを使ってください。", 14., MUTED)))
+        stack()
+            .gap_5()
+            .child(
+                stack()
+                    .gap_2()
+                    .child(bold(t!("home.title"), 26., INK))
+                    .child(label(t!("home.intro"), 14., MUTED)),
+            )
             .child(self.folders(cx))
             .child(self.login_switch(cx))
             .child(self.pairing(cx))
-            .child(row().gap_2().child(icon("lock", 15., TEAL))
-                .child(label("PC 間の通信は暗号化されます。", 13., TEAL)))
+            .child(row().gap_2().child(icon("lock", 15., TEAL)).child(label(
+                t!("home.encrypted"),
+                13.,
+                TEAL,
+            )))
     }
 
     fn overview(&self, cx: &Context<Screen>) -> Div {
@@ -659,9 +723,9 @@ impl Dashboard {
             .count();
         let stats = row().gap_3().children(
             [
-                ("スキル", r.skills.len()),
-                ("接続中の PC", count),
-                ("同期フォルダ", r.folders),
+                (t!("overview.skills"), r.skills.len()),
+                (t!("overview.online"), count),
+                (t!("folders.heading"), r.folders),
             ]
             .map(|(name, total)| {
                 card()
@@ -682,11 +746,11 @@ impl Dashboard {
         let mut devices = card().child(
             row()
                 .justify_between()
-                .child(bold("グループの PC", 16., INK))
-                .child(button("参加キーをコピー", "copy", true, Action::Copy, cx)),
+                .child(bold(t!("overview.devices"), 16., INK))
+                .child(button(t!("group.copy"), "copy", true, Action::Copy, cx)),
         );
         if r.peers.is_empty() {
-            devices = devices.child(label("別の PC で参加キーを貼り付けると、ここに表示されます。自動検出できない場合は接続設定で IP を指定できます。", 14., MUTED));
+            devices = devices.child(label(t!("overview.empty"), 14., MUTED));
         }
         for (name, ip, seen) in r.peers.values() {
             let online = now().saturating_sub(*seen) < 20;
@@ -696,7 +760,14 @@ impl Dashboard {
                     .child(icon("desktop", 20., MUTED))
                     .child(bold(name.clone(), 14., INK).flex_1().truncate())
                     .child(label(format!("{ip}    {}", elapsed(*seen)), 13., MUTED))
-                    .child(badge(if online { "接続中" } else { "未接続" }, online)),
+                    .child(badge(
+                        if online {
+                            t!("overview.connected")
+                        } else {
+                            t!("overview.disconnected")
+                        },
+                        online,
+                    )),
             );
         }
         let mut body = stack()
@@ -706,20 +777,21 @@ impl Dashboard {
             .child(self.folders(cx));
         if self.settings.enabled {
             let msg = if r.checked == 0 {
-                "フォルダを確認しています".into()
+                t!("overview.checking").into()
             } else {
-                format!(
-                    "最終確認  {}    ·    反映 {} 件    ·    対象外 {} 件",
-                    elapsed(r.checked),
-                    r.changed,
-                    r.skipped
+                t!(
+                    "overview.summary",
+                    time = elapsed(r.checked),
+                    changed = r.changed,
+                    skipped = r.skipped
                 )
+                .into_owned()
             };
             body = body.child(
                 row()
                     .justify_between()
                     .child(label(msg, 12., MUTED))
-                    .child(button("再スキャン", "sync", false, Action::Scan, cx)),
+                    .child(button(t!("overview.scan"), "sync", false, Action::Scan, cx)),
             );
         }
         body
@@ -729,7 +801,7 @@ impl Dashboard {
         let mut bar = row().gap_3();
         if self.offset > 0 {
             bar = bar.child(button(
-                "前へ",
+                t!("common.previous"),
                 "history",
                 false,
                 Action::Offset(self.offset.saturating_sub(ROWS)),
@@ -743,7 +815,7 @@ impl Dashboard {
         ));
         if self.offset + ROWS < total {
             bar = bar.child(button(
-                "次へ",
+                t!("common.next"),
                 "join",
                 false,
                 Action::Offset(self.offset + ROWS),
@@ -758,14 +830,10 @@ impl Dashboard {
             Page::Overview => self.overview(cx),
             Page::Connection => {
                 let mut connection = card()
-                    .child(bold("自動検出できないとき", 16., INK))
-                    .child(label(
-                        "参加キーが同じでも、PC 同士が通信できる必要があります。相手のプライベート IP や VPN の IPv4 アドレスを貼り付けてください。",
-                        13.,
-                        MUTED,
-                    ))
+                    .child(bold(t!("connection.title"), 16., INK))
+                    .child(label(t!("connection.hint"), 13., MUTED))
                     .child(row().child(button(
-                        "IP を貼り付けて接続",
+                        t!("connection.connect"),
                         "join",
                         false,
                         Action::Direct,
@@ -776,14 +844,41 @@ impl Dashboard {
                         row()
                             .gap_4()
                             .child(label(ip.to_string(), 14., INK))
-                            .child(button("指定を解除", "history", false, Action::Clear, cx)),
+                            .child(button(
+                                t!("connection.clear"),
+                                "history",
+                                false,
+                                Action::Clear,
+                                cx,
+                            )),
                     );
                 }
-                stack().gap_4().child(card().child(self.login_switch(cx))).child(card().child(row().justify_between()
-                    .child(bold(format!("グループ  {}", self.settings.fingerprint()), 16., INK))
-                    .child(button("参加キーをコピー", "copy", true, Action::Copy, cx)))
-                    .child(label("別のグループへ移る場合やキーを再発行する場合は、各 PC で新しい参加キーを設定します。", 13., MUTED))
-                    .child(self.pairing(cx))).child(connection)
+                stack()
+                    .gap_4()
+                    .child(card().child(self.login_switch(cx)))
+                    .child(
+                        card()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(bold(
+                                        t!("group.name", id = self.settings.fingerprint())
+                                            .into_owned(),
+                                        16.,
+                                        INK,
+                                    ))
+                                    .child(button(
+                                        t!("group.copy"),
+                                        "copy",
+                                        true,
+                                        Action::Copy,
+                                        cx,
+                                    )),
+                            )
+                            .child(label(t!("connection.switch"), 13., MUTED))
+                            .child(self.pairing(cx)),
+                    )
+                    .child(connection)
             }
             Page::Skills => self
                 .manager
@@ -791,9 +886,9 @@ impl Dashboard {
                 .expect("management page")
                 .panel(self, cx),
             Page::History => {
-                let mut list = card().child(label("上書き前と削除前のファイルをこの PC に保存しています。復元すると、その内容がほかの PC にも反映されます。",14.,MUTED));
+                let mut list = card().child(label(t!("history.hint"), 14., MUTED));
                 if self.report.history.is_empty() {
-                    list = list.child(bold("まだ変更履歴はありません", 14., INK));
+                    list = list.child(bold(t!("history.empty"), 14., INK));
                 }
                 if self.report.history.len() > ROWS {
                     list = list.child(self.pager(self.report.history.len(), cx));
@@ -808,9 +903,9 @@ impl Dashboard {
                     .take(ROWS)
                 {
                     let kind = if backup.conflict {
-                        "競合"
+                        t!("history.conflict")
                     } else {
-                        "以前の版"
+                        t!("history.previous")
                     };
                     let detail = format!(
                         "{kind}    {}    ·    {} B    ·    {}",
@@ -832,7 +927,7 @@ impl Dashboard {
                         )
                         .when_else(
                             self.settings.excluded_skills.matches(&backup.path),
-                            |d| d.child(label("同期から除外中", 13., MUTED)),
+                            |d| d.child(label(t!("history.excluded"), 13., MUTED)),
                             |d| {
                                 d.child(clickable(
                                     ("restore", i),
@@ -840,7 +935,7 @@ impl Dashboard {
                                         .gap_2()
                                         .p_2()
                                         .child(icon("history", 16., TEAL))
-                                        .child(bold("復元", 13., TEAL)),
+                                        .child(bold(t!("history.restore"), 13., TEAL)),
                                     Action::Restore(backup.clone()),
                                     cx,
                                 ))
@@ -864,27 +959,25 @@ impl Dashboard {
             let status = Status::current(&self.settings, &self.report, self.busy);
             let ok = matches!(status, Status::Ready | Status::Syncing);
             let toggle = if self.settings.enabled {
-                ("一時停止", "pause")
+                (t!("overview.pause"), "pause")
             } else {
-                ("再開", "play")
+                (t!("overview.resume"), "play")
             };
             body = body.child(
                 row()
                     .gap_4()
-                    .child(bold(title, 25., INK))
+                    .child(bold(t!(title), 25., INK))
                     .child(badge(status.label(), ok))
                     .child(div().flex_1())
                     .child(button(toggle.0, toggle.1, false, Action::Toggle, cx)),
             );
         }
         if let Some(error) = self
-            .failure
-            .as_ref()
-            .or(self.report.error.as_ref())
-            .or(self.report.network_error.as_ref())
+            .sync_error()
+            .or_else(|| self.report.network_error.as_ref().map(ToString::to_string))
         {
             body = body.child(
-                label(error.clone(), 13., 0x993b26)
+                label(error, 13., 0x993b26)
                     .p_3()
                     .bg(rgb(0xffeee9))
                     .rounded_lg(),
@@ -894,9 +987,9 @@ impl Dashboard {
             body = body.child(
                 row()
                     .gap_4()
-                    .child(bold(format!("{n} ファイルを削除予定"), 14., INK))
+                    .child(bold(counted!("deletion.pending", *n), 14., INK))
                     .child(button(
-                        "削除を承認",
+                        t!("deletion.approve"),
                         "sync",
                         false,
                         Action::Approve(token.clone()),
@@ -947,7 +1040,7 @@ impl Render for Screen {
                 .bg(rgb(BG))
                 .p_8()
                 .gap_3()
-                .child(bold("Skills Sync を開始できません", 23., INK))
+                .child(bold(t!("error.launch"), 23., INK))
                 .child(label(format!("{err:#}"), 15., MUTED)),
         }
     }

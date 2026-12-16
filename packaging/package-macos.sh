@@ -35,6 +35,11 @@ done
 test "$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")" = "$version"
 icon=$(plutil -extract CFBundleIconFile raw "$installed/Contents/Info.plist")
 cmp "$app/Contents/Resources/AppIcon.icns" "$installed/Contents/Resources/$icon"
+for language in en ja; do
+    strings="$installed/Contents/Resources/$language.lproj/InfoPlist.strings"
+    plutil -lint "$strings"
+    cmp "packaging/$language.lproj/InfoPlist.strings" "$strings"
+done
 iconutil -c iconset "$installed/Contents/Resources/$icon" -o "$stage/check.iconset"
 for size in 16 32 128 256 512; do
     test -s "$stage/check.iconset/icon_${size}x${size}.png"

@@ -1,8 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 mod activity;
 mod engine;
 mod folders;
+mod i18n;
 #[cfg(any(target_os = "macos", windows))]
 mod icons;
 mod model;
@@ -20,6 +23,7 @@ mod ui;
 mod wire;
 
 use anyhow::{Context, Result};
+use i18n::{Language, msg};
 use std::fs::{self, File};
 
 type Session = (File, runtime::Layout, runtime::Settings);
@@ -50,17 +54,14 @@ fn initialize(interactive: bool) -> Result<Option<Session>> {
             return Ok(None);
         }
         if !interactive || !marker.try_exists()? {
-            return Err(e).context("Skills Sync はすでに起動しています");
+            return Err(e).context(msg("error.running"));
         }
         // The headless worker completes any in-progress writes and gives the
         // single-instance lock to the interactive process before it takes over.
         fs::remove_file(marker)?;
         let started = std::time::Instant::now();
         while lock.try_lock().is_err() {
-            anyhow::ensure!(
-                started.elapsed().as_secs() < 10,
-                "軽量モードの終了を待っています。少し待って開き直してください"
-            );
+            anyhow::ensure!(started.elapsed().as_secs() < 10, msg("error.wait_worker"));
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
@@ -72,12 +73,13 @@ fn initialize(interactive: bool) -> Result<Option<Session>> {
         }
     }
     let settings = layout.load()?;
+    settings.language.apply();
     Ok(Some((lock, layout, settings)))
 }
 
 fn headless() -> Result<()> {
-    let (_lock, layout, settings) = initialize(false)?.context("すでに起動しています")?;
-    anyhow::ensure!(settings.enabled, "先に画面で同期を開始してください");
+    let (_lock, layout, settings) = initialize(false)?.context(msg("error.running_short"))?;
+    anyhow::ensure!(settings.enabled, msg("error.start_first"));
     let marker = layout.data.join("headless.running");
     fs::write(&marker, [])?;
     let mut worker = runtime::Worker::start(layout, settings);
@@ -85,7 +87,7 @@ fn headless() -> Result<()> {
         if let Some(report) = worker.reports.lock().unwrap().take() {
             if let Some(error) = report.error {
                 fs::remove_file(&marker)?;
-                anyhow::bail!("{error}");
+                anyhow::bail!("{error:#}");
             }
             if let Some(error) = report.network_error {
                 eprintln!("{error}");
@@ -98,6 +100,7 @@ fn headless() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    Language::System.apply();
     let arg = std::env::args_os().nth(1);
     let login = match arg.as_deref().and_then(|s| s.to_str()) {
         Some("--headless") => return headless(),
@@ -124,7 +127,7 @@ fn main() -> Result<()> {
         Err(e) => ui::launch(Err(e), false),
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    anyhow::bail!("Windows または macOS で起動してください");
+    anyhow::bail!(msg("error.platform"));
     #[cfg(any(target_os = "macos", windows))]
     Ok(())
 }

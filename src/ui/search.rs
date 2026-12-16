@@ -226,9 +226,9 @@ impl Search {
             cx,
         );
         let (text, color) = if self.text.is_empty() {
-            ("スキル名で絞り込み", MUTED)
+            (t!("skills.search"), MUTED)
         } else {
-            (self.text.as_str(), INK)
+            (self.text.as_str().into(), INK)
         };
         let run = TextRun {
             len: text.len(),
@@ -240,7 +240,7 @@ impl Search {
         };
         let line = window
             .text_system()
-            .shape_line(text.to_owned().into(), px(15.), &[run], None);
+            .shape_line(text.into_owned().into(), px(15.), &[run], None);
         let cursor = line.x_for_index(self.cursor);
         let x = bounds.left() - (cursor + px(2.) - bounds.size.width).max(px(0.));
         let draw = |range: Range<usize>, y: Pixels, h: Pixels, color, window: &mut Window| {

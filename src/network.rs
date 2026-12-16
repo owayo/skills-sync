@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -72,18 +73,30 @@ fn broadcast_addresses() -> BTreeSet<Ipv4Addr> {
     addresses
 }
 
-fn discovery_error(error: &std::io::Error) -> String {
-    format!(
-        "自動検出ができません。ネットワーク接続とアプリの通信許可を確認してください。接続設定で IP も指定できます。 ({error})"
-    )
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NetworkIssue {
+    Discovery(String),
+    Connect(std::net::IpAddr, String),
+    Accept(String),
+}
+
+impl std::fmt::Display for NetworkIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Discovery(error) => rust_i18n::t!("error.discovery", error = error),
+            Self::Connect(address, error) => {
+                rust_i18n::t!("error.connect", address = address, error = error)
+            }
+            Self::Accept(error) => rust_i18n::t!("error.accept", error = error),
+        };
+        f.write_str(&text)
+    }
 }
 
 impl Network {
     pub fn bind(key: [u8; 32], shared: Snapshot, activity: Arc<Activity>) -> Result<Self> {
-        let tcp =
-            TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).context("TCP 待受に失敗しました")?;
-        let udp =
-            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).context("UDP 待受に失敗しました")?;
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).context(msg("error.tcp"))?;
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).context(msg("error.udp"))?;
         tcp.set_nonblocking(true)?;
         udp.set_nonblocking(true)?;
         udp.set_broadcast(true)?;
@@ -140,7 +153,7 @@ impl Network {
     pub fn poll(
         &mut self,
         manual: Option<Ipv4Addr>,
-        error: &mut Option<String>,
+        error: &mut Option<NetworkIssue>,
     ) -> Vec<(SocketAddr, Update)> {
         let mut updates = Vec::new();
         for (addr, client, result) in self.rx.try_iter() {
@@ -150,7 +163,7 @@ impl Network {
             }
             match result {
                 Ok(update) => updates.push((addr, update)),
-                Err(e) if client => *error = Some(format!("{} と接続できません  {e}", addr.ip())),
+                Err(e) if client => *error = Some(NetworkIssue::Connect(addr.ip(), e.to_string())),
                 Err(_) => {} // Unauthenticated traffic is not a peer.
             }
         }
@@ -167,8 +180,8 @@ impl Network {
                 }
             }
             if !announced && let Some(e) = failed {
-                *error = Some(discovery_error(&e));
-            } else if announced && error.as_ref().is_some_and(|s| s.starts_with("自動検出")) {
+                *error = Some(NetworkIssue::Discovery(e.to_string()));
+            } else if announced && matches!(error, Some(NetworkIssue::Discovery(_))) {
                 *error = None;
             }
             if let Some(ip) = manual {
@@ -180,7 +193,7 @@ impl Network {
                 Ok((socket, addr)) => self.spawn(addr, Some(socket)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => {
-                    *error = Some(format!("PC からの接続を受け付けられません  {e}"));
+                    *error = Some(NetworkIssue::Accept(e.to_string()));
                     break;
                 }
             }
@@ -199,7 +212,7 @@ impl Network {
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => {
-                    *error = Some(discovery_error(&e));
+                    *error = Some(NetworkIssue::Discovery(e.to_string()));
                     break;
                 }
             }

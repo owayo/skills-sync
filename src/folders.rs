@@ -1,3 +1,4 @@
+use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 
@@ -35,13 +36,10 @@ impl Folders {
         check_root(&path)?;
         ensure!(
             path.is_absolute() && path.is_dir(),
-            "存在するフォルダの絶対パスを指定してください"
+            msg("error.existing_folder")
         );
         check_root(&path.canonicalize()?)?;
-        ensure!(
-            !path.join("SKILL.md").try_exists()?,
-            "スキルを格納する親フォルダを選択してください"
-        );
+        ensure!(!path.join("SKILL.md").try_exists()?, msg("error.parent"));
         if !self.candidates.contains(&path) {
             self.candidates.push(path.clone());
         }
@@ -52,7 +50,7 @@ impl Folders {
     }
 
     pub fn checked(&self, data: &Path) -> Result<Vec<PathBuf>> {
-        ensure!(!self.selected.is_empty(), "同期先を 1 つ以上選んでください");
+        ensure!(!self.selected.is_empty(), msg("error.select_root"));
         let data = data.canonicalize()?;
         let mut seen: Vec<PathBuf> = Vec::new();
         for path in &self.selected {
@@ -65,13 +63,13 @@ impl Folders {
             check_root(&root)?;
             ensure!(
                 !root.starts_with(&data) && !data.starts_with(&root),
-                "アプリの保存先と重なるフォルダは選択できません"
+                msg("error.data_folder")
             );
             ensure!(
                 !seen
                     .iter()
                     .any(|p| *p != root && (p.starts_with(&root) || root.starts_with(p))),
-                "同期フォルダ同士を入れ子にできません"
+                msg("error.nested_choice")
             );
             seen.push(root);
         }

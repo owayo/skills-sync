@@ -1,4 +1,5 @@
 use super::{has_marker, ignored, linked, skill_directories};
+use crate::i18n::msg;
 use crate::model::{random_key, skill_key};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -29,7 +30,7 @@ impl Location {
         safe_directory(&self.path)?;
         ensure!(
             self.display.canonicalize()? == self.path && has_marker(&self.path)?,
-            "保存先が変わりました。一覧を更新してください。"
+            msg("error.refresh_location")
         );
         let file = fs::File::open(self.path.join("SKILL.md"))?;
         let mut bytes = Vec::new();
@@ -43,8 +44,8 @@ impl Location {
         {
             bytes.truncate(e.valid_up_to());
         }
-        ensure!(!bytes.contains(&0), "バイナリファイルは表示できません");
-        let text = String::from_utf8(bytes).context("UTF-8 のテキストを表示できます")?;
+        ensure!(!bytes.contains(&0), msg("error.binary"));
+        let text = String::from_utf8(bytes).context(msg("error.encoding"))?;
         Ok((text, truncated))
     }
 }
@@ -67,7 +68,7 @@ fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
         let directory = dir.symlink_metadata()?;
         ensure!(
             directory.is_dir() && !linked(&directory),
-            "フォルダが変更されました"
+            msg("error.folder_changed")
         );
         stamp.update(format!("{:?}", directory.modified()?).as_bytes());
         let mut entries = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -102,7 +103,7 @@ fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
     Ok(Location {
         display: root.join(path.file_name().unwrap()),
         path,
-        modified: modified.context("スキル内にファイルがありません")?,
+        modified: modified.context(msg("error.no_files"))?,
         files,
         stamp: stamp.finalize(),
     })
@@ -112,12 +113,12 @@ pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<V
     let mut seen = BTreeSet::new();
     let mut skills = BTreeMap::new();
     for root in roots {
-        ensure!(root.is_absolute(), "絶対パスが必要です");
+        ensure!(root.is_absolute(), msg("error.absolute"));
         if !root.try_exists()? || !seen.insert(root.canonicalize()?) {
             continue;
         }
         let mut paths = skill_directories(root)
-            .with_context(|| format!("読み取れません  {}", root.display()))?;
+            .with_context(|| msg("error.unreadable").with(root.display()))?;
         paths.sort();
         for path in paths {
             let name: String = path.file_name().unwrap().to_string_lossy().nfc().collect();
@@ -125,8 +126,7 @@ pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<V
             if only.is_some_and(|wanted| !wanted.contains(&key)) {
                 continue;
             }
-            let location =
-                inspect(root, path).with_context(|| format!("スキルを確認できません  {name}"))?;
+            let location = inspect(root, path).with_context(|| msg("error.inspect").with(&name))?;
             let skill = skills.entry(key.clone()).or_insert_with(|| Skill {
                 name,
                 key,
@@ -151,18 +151,15 @@ impl Removal {
     // Only use freshly discovered paths, never arbitrary paths from the view.
     // Validate the *whole* batch before changing anything.
     pub fn move_to_trash(&self) -> Result<()> {
-        ensure!(!self.selected.is_empty(), "スキルを選択してください");
+        ensure!(!self.selected.is_empty(), msg("error.select_skill"));
         let current = inventory(&self.roots, Some(&self.keys()))?;
-        ensure!(
-            current == self.selected,
-            "保存先または内容が変わりました。一覧を更新して選び直してください。"
-        );
+        ensure!(current == self.selected, msg("error.reselect"));
         let batch = random_key()?;
         let mut destinations = BTreeMap::new();
         let mut moves = Vec::new();
         for location in current.iter().flat_map(|s| &s.locations) {
             let path = &location.path;
-            let root = path.parent().context("保存先が不正です")?;
+            let root = path.parent().context(msg("error.invalid_location"))?;
             if !destinations.contains_key(root) {
                 let trash = root.join(".skills-sync-trash");
                 if !trash.try_exists()? {
@@ -182,7 +179,7 @@ impl Removal {
                 safe_directory(dest.parent().unwrap())?;
                 ensure!(
                     has_marker(path)? && !dest.try_exists()?,
-                    "保存先が変更されました"
+                    msg("error.location_changed")
                 );
                 fs::rename(path, dest)?;
                 Ok(())
@@ -200,10 +197,9 @@ impl Removal {
                 }
                 ensure!(
                     failed.is_empty(),
-                    "一部を元に戻せませんでした。退避先  {}",
-                    failed.join("、")
+                    msg("error.undo_delete").with(failed.join(", "))
                 );
-                return Err(error).with_context(|| format!("削除できません  {}", path.display()));
+                return Err(error).with_context(|| msg("error.delete").with(path.display()));
             }
         }
         Ok(())
@@ -214,8 +210,7 @@ fn safe_directory(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_dir() && !linked(&meta) && path.canonicalize()? == path,
-        "リンクまたは変更されたフォルダです  {}",
-        path.display()
+        msg("error.unsafe_folder").with(path.display())
     );
     Ok(())
 }
