@@ -11,7 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::model::{Blob, Catalog, Exclusions, Tree};
+use crate::model::{Blob, Catalog, Exclusions, Ledger, Tree, skill_key, valid_hash};
 
 pub mod management;
 
@@ -208,6 +208,82 @@ fn skill_directories(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(names)
 }
 
+pub fn marker_name(path: &str) -> Option<&str> {
+    let (skill, file) = path.split_once('/')?;
+    (file == "SKILL.md").then_some(skill)
+}
+
+// An engine has a fixed set of rules. Keep only metadata and matching rule
+// indices between passes, never the contents of a skill.
+#[derive(Default)]
+pub struct BodyCache(BTreeMap<PathBuf, (SystemTime, u64, Option<usize>)>);
+
+impl BodyCache {
+    pub fn resolve_rules(
+        &mut self,
+        roots: &[PathBuf],
+        excluded: &mut Exclusions,
+        prior: Option<(&Ledger, &Path)>,
+    ) -> Result<()> {
+        excluded.body_hits = Default::default();
+        if !excluded.has_body_rules() {
+            return Ok(());
+        }
+        let mut hits = BTreeMap::new();
+        let mut local_skills = BTreeSet::new();
+        let mut next = BTreeMap::new();
+        for root in roots {
+            for dir in skill_directories(root)? {
+                let key = skill_key(&dir.file_name().unwrap().to_string_lossy());
+                if excluded.rule_for(&key).is_some() || hits.contains_key(&key) {
+                    continue;
+                }
+                local_skills.insert(key.clone());
+                let path = dir.join("SKILL.md");
+                let meta = path.symlink_metadata()?;
+                ensure!(
+                    !linked(&meta) && meta.is_file(),
+                    msg("error.saving").with(path.display())
+                );
+                let modified = meta.modified()?;
+                let hit = match self.0.get(&path) {
+                    Some((time, len, hit)) if *time == modified && *len == meta.len() => *hit,
+                    _ => {
+                        ensure!(meta.len() <= MAX_SIZE, msg("error.file_limit"));
+                        excluded
+                            .body_match(File::open(&path)?.take(MAX_SIZE + 1))
+                            .with_context(|| msg("error.check_root").with(path.display()))?
+                    }
+                };
+                next.insert(path, (modified, meta.len(), hit));
+                if let Some(index) = hit {
+                    hits.insert(key, index);
+                }
+            }
+        }
+        // Switching to empty roots must not install a saved version which
+        // would have been excluded if its original folder were still attached.
+        if let Some((ledger, objects)) = prior {
+            for (path, version) in ledger.catalog.iter().chain(ledger.suspended.iter()) {
+                let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
+                    continue;
+                };
+                let key = skill_key(name);
+                if local_skills.contains(&key) || excluded.contains_key(&key) {
+                    continue;
+                }
+                ensure!(valid_hash(&blob.hash), msg("error.invalid_file"));
+                if let Some(index) = excluded.body_match(File::open(objects.join(&blob.hash))?)? {
+                    hits.insert(key, index);
+                }
+            }
+        }
+        self.0 = next;
+        excluded.body_hits = hits.into();
+        Ok(())
+    }
+}
+
 // Resolve only the explicitly selected roots. Never traverse nested links,
 // including a junction created after the directory was scanned.
 fn destination(root: &Path, relative: &str) -> Result<PathBuf> {
@@ -255,6 +331,7 @@ pub fn seal(file: NamedTempFile, objects: &Path, blob: &Blob, hash: &str) -> Res
 pub struct Scanner {
     pub activity: std::sync::Arc<crate::activity::Activity>,
     pub excluded: Exclusions,
+    pub bodies: BodyCache,
     cache: BTreeMap<PathBuf, (SystemTime, Blob)>,
 }
 
@@ -273,6 +350,7 @@ impl Scanner {
 
     pub fn invalidate(&mut self) {
         self.cache.clear();
+        self.bodies.0.clear();
     }
 
     pub fn scan(
@@ -336,6 +414,15 @@ impl Scanner {
                     meta.is_file() && meta.len() <= MAX_SIZE,
                     msg("error.unsupported_file").with(relative)
                 );
+                if self.excluded.has_body_rules() && marker_name(&relative).is_some() {
+                    // A marker may have appeared or changed since the rule pass.
+                    // Retry the scan instead of publishing an unchecked version.
+                    let modified = meta.modified()?;
+                    ensure!(
+                        self.bodies.0.get(&path) == Some(&(modified, meta.len(), None)),
+                        msg("error.saving").with(path.display())
+                    );
+                }
                 let previous = catalog.get(&relative).and_then(|v| v.value.as_ref());
                 let blob = self.capture(&path, &meta, objects, previous)?;
                 ensure!(

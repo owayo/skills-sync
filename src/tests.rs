@@ -973,3 +973,191 @@ fn management_rejects_link_substitution_and_linked_trash() {
     assert!(path.join("SKILL.md").exists());
     assert_eq!(fs::read_dir(&pc.roots[1]).unwrap().count(), 0);
 }
+
+fn keyword_rules() -> model::Exclusions {
+    use model::exclusions::Target;
+    let mut rules = model::Exclusions::default();
+    rules.add_rule(Target::Name, " Draft ").unwrap();
+    rules.add_rule(Target::Body, "社外秘").unwrap();
+    rules
+}
+
+#[test]
+fn keyword_settings_round_trip() {
+    use model::exclusions::Target;
+    let mut settings: runtime::Settings = serde_json::from_str(
+        r#"{"enabled":false,"key":"","excluded_skills":["Draft-Team","Home"]}"#,
+    )
+    .unwrap();
+    let excluded = &mut settings.excluded_skills;
+    assert!(excluded.rules().is_empty());
+    assert!(excluded.add_rule(Target::Name, "  ").is_err());
+    assert!(excluded.add_rule(Target::Body, &"あ".repeat(342)).is_err());
+    excluded.add_rule(Target::Name, " Draft ").unwrap();
+    assert!(excluded.add_rule(Target::Name, "DRAFT").is_err());
+    excluded.add_rule(Target::Body, "draft").unwrap();
+    excluded.add_rule(Target::Body, "café日本").unwrap();
+    excluded.body_hits = Arc::new([("other".to_string(), 1)].into());
+    let saved = serde_json::to_value(&settings).unwrap();
+    assert_eq!(
+        saved["excluded_skills"],
+        serde_json::json!(["Draft-Team", "Home"])
+    );
+    assert_eq!(saved["exclusion_rules"][0]["keyword"], "Draft");
+    assert_eq!(saved["exclusion_rules"][1]["target"], "body");
+    let mut rules = serde_json::from_value::<runtime::Settings>(saved)
+        .unwrap()
+        .excluded_skills;
+    assert!(!rules.matches("other/data"));
+    assert!(rules.matches("my-draft-tool/data"));
+    assert!(!rules.matches("review/draft/data"));
+    assert_eq!(rules.body_match("my DRAFT".as_bytes()).unwrap(), Some(1));
+    let long = format!("{}CAFE\u{301}日本語", "x".repeat(10 * 32768 - 7));
+    assert_eq!(rules.body_match(long.as_bytes()).unwrap(), Some(2));
+    rules.remove_rule(0);
+    assert!(!rules.matches("my-draft-tool/data"));
+    assert!(rules.matches("draft-team/data"));
+    assert!(rules.matches("HOME/data"));
+}
+
+#[test]
+fn keyword_body_rules_recheck_after_edits() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "public");
+    a.write(0, "review/helper", "original");
+    a.scan();
+    sync(&mut a, &mut b);
+    let original = a.engine.ledger.catalog[MARKER].clone();
+    a.engine = Engine::open_filtered(&a.engine.data, &a.roots, keyword_rules()).unwrap();
+    a.write(1, MARKER, "# 社外秘の作業");
+    a.write(1, "review/helper", "private edit");
+    a.write(0, "my-draft/SKILL.md", "new");
+    a.write(0, "other/SKILL.md", "社外秘");
+    assert_eq!(a.engine.reconcile(&[], None, None).unwrap(), 0);
+    assert!(a.engine.ledger.catalog.is_empty());
+    assert_eq!(a.engine.ledger.suspended[MARKER], original);
+    assert_eq!(fs::read_dir(&a.engine.objects).unwrap().count(), 2);
+    assert!(!a.roots[1].join("other").exists());
+    assert!(!a.roots[1].join("my-draft").exists());
+    sync(&mut a, &mut b);
+    b.check(MARKER, b"public");
+    b.check("review/helper", b"original");
+    assert_eq!(fs::read(a.roots[0].join(MARKER)).unwrap(), b"public");
+    a.engine = Engine::open_filtered(&a.engine.data, &a.roots, keyword_rules()).unwrap();
+    assert!(a.engine.ledger.catalog.is_empty());
+    a.write(1, MARKER, "published");
+    a.engine.reconcile(&[], None, None).unwrap();
+    a.check(MARKER, b"published");
+    sync(&mut b, &mut a);
+    b.check(MARKER, b"published");
+    assert!(a.engine.ledger.suspended.is_empty());
+    a.set_excluded(&[]);
+    a.scan();
+    a.check("other/SKILL.md", "社外秘".as_bytes());
+    a.check("my-draft/SKILL.md", b"new");
+}
+
+#[test]
+fn keyword_body_rules_filter_transfers() {
+    for legacy in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        a.engine = Engine::open_filtered(&a.engine.data, &a.roots, keyword_rules()).unwrap();
+        b.write(0, MARKER, "text\n社外秘\n");
+        b.write(0, "review/asset", "secret asset");
+        b.write(0, "feature-DRAFT/SKILL.md", "by name");
+        b.write(0, "public/SKILL.md", "ok");
+        b.write(0, "public/draft.txt", "社外秘");
+        b.scan();
+        let mut sender = b.snapshot();
+        if legacy {
+            sender.hello.marker_first = None;
+        } else {
+            // A new peer must never be asked for assets of a rejected marker.
+            let asset = sender.catalog["review/asset"].value.as_ref().unwrap();
+            fs::remove_file(sender.objects.join(&asset.hash)).unwrap();
+        }
+        let receiver = a.snapshot();
+        let hello = serde_json::to_string(&receiver.hello).unwrap();
+        assert!(!hello.contains("社外秘") && !hello.contains("Draft"));
+        let (left, right) = pair_snapshots(&a, &b, &receiver, Arc::new(sender), true);
+        let update = left.unwrap();
+        right.unwrap();
+        a.engine
+            .reconcile(update.remote.as_slice(), None, None)
+            .unwrap();
+        assert_eq!(fs::read_dir(&a.engine.objects).unwrap().count(), 2);
+        a.check("public/SKILL.md", b"ok");
+        a.check("public/draft.txt", "社外秘".as_bytes());
+        assert!(!a.roots[0].join("review").exists());
+        assert!(!a.roots[0].join("feature-DRAFT").exists());
+        let left = a.snapshot();
+        let right = Arc::new(b.snapshot());
+        a.engine.scanner.activity.take_active();
+        for first in [true, false] {
+            let (x, y) = pair_snapshots(&a, &b, &left, right.clone(), true);
+            assert!(x.unwrap().remote.is_none());
+            assert!(y.unwrap().remote.is_none());
+            assert_eq!(a.engine.scanner.activity.take_active(), first);
+        }
+        b.write(0, MARKER, "now public");
+        b.scan();
+        sync(&mut b, &mut a);
+        a.check(MARKER, b"now public");
+        a.check("review/asset", b"secret asset");
+    }
+}
+
+#[test]
+fn keyword_body_rules_reject_history() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "社外秘");
+    pc.scan();
+    pc.write(0, MARKER, "shared");
+    pc.scan();
+    let previous = pc.engine.ledger.history[0].clone();
+    pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, keyword_rules()).unwrap();
+    assert!(pc.engine.reconcile(&[], Some(&previous), None).is_err());
+    pc.check(MARKER, b"shared");
+}
+
+#[test]
+fn keyword_body_rules_after_detaching() {
+    let mut a = Pc::new();
+    a.write(0, MARKER, "# 社外秘");
+    a.scan();
+    let new_root = a.dir.path().join("empty");
+    let mut reopened = Engine::open_filtered(
+        &a.engine.data,
+        std::slice::from_ref(&new_root),
+        keyword_rules(),
+    )
+    .unwrap();
+    assert_eq!(reopened.reconcile(&[], None, None).unwrap(), 0);
+    assert!(!new_root.join(MARKER).exists());
+    assert!(reopened.ledger.catalog.is_empty());
+    assert!(reopened.ledger.suspended.contains_key(MARKER));
+    a.check(MARKER, "# 社外秘".as_bytes());
+}
+
+#[test]
+fn keyword_body_rules_changed_peer() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.engine = Engine::open_filtered(&a.engine.data, &a.roots, keyword_rules()).unwrap();
+    b.write(0, MARKER, "public");
+    b.write(0, "review/asset", "before");
+    b.scan();
+    sync(&mut b, &mut a);
+    a.check(MARKER, b"public");
+    b.write(1, MARKER, "社外秘");
+    fs::remove_file(b.roots[1].join("review/asset")).unwrap();
+    b.scan();
+    sync(&mut b, &mut a);
+    a.check(MARKER, b"public");
+    a.check("review/asset", b"before");
+    b.check(MARKER, "社外秘".as_bytes());
+    b.write(0, MARKER, "public again");
+    b.scan();
+    sync(&mut a, &mut b);
+    a.check(MARKER, b"public again");
+    assert!(!a.roots[0].join("review/asset").exists());
+}

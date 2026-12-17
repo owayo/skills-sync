@@ -97,11 +97,21 @@ To change several skills at once, check the boxes on the left and choose “Excl
 
 Turn on “Hide excluded” next to “Refresh” to hide excluded skills and clear their checkboxes. Turn it off to show them again. This computer remembers your choice across restarts.
 
-The “Excluded” view in the sidebar always lists excluded skills, even when hidden from the main list. You can remove an exclusion here even if the skill no longer has a local copy.
+The “Excluded” view in the sidebar always lists excluded skills, even when hidden from the main list. You can remove a manual exclusion here even if the skill no longer has a local copy.
 
-Exclusions apply to all selected folders on this computer. The app matches the folder name directly under the sync folder, ignoring case. Excluding `review` also excludes `Review`, but `review-extra` still syncs.
+Exclusions apply to all selected folders on this computer. Manual exclusions match the entire folder name directly under the sync folder, ignoring case. Excluding `review` also excludes `Review`, but `review-extra` still syncs.
 
 For excluded skills, this computer stops sending, receiving, and copying files between folders. Files and history stay on each computer. Other computers continue syncing with one another.
+
+### Exclude skills by keyword
+
+In Manage skills, open “Exclusion rules”. Choose “Skill name” or “SKILL.md text” for each rule, enter a keyword, and select “Add”. This saves the rule on this computer. For example, a name rule for `draft` excludes both `draft` and `Draft-review`.
+
+Rules also apply to new and edited skills. A partial match on any rule excludes the whole skill, regardless of case. Text rules search the entire `SKILL.md`, including its front matter. If any local copy matches, the rule covers all copies of that skill on this computer.
+
+A matching keyword appears in place of the sync switch. Select it to open the rules. “Remove rule” leaves other rules and manual exclusions in place.
+
+To check incoming skills against text rules, this computer temporarily receives their `SKILL.md` files. Older peers that cannot send those files first may also send other files temporarily. The app keeps excluded content out of your sync folders. Keywords stay on this computer.
 
 ### Find copies and modification times
 

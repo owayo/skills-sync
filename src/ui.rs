@@ -567,6 +567,7 @@ impl Dashboard {
 
     fn folders(&self, cx: &Context<Screen>) -> Div {
         let excluded = self.settings.excluded_skills.names().len();
+        let rules = self.settings.excluded_skills.rules().len();
         let mut body = card().child(
             row()
                 .gap_2()
@@ -614,7 +615,9 @@ impl Dashboard {
                     .child(icon("filter", 17., TEAL))
                     .child(
                         label(
-                            if excluded == 0 {
+                            if rules > 0 {
+                                t!("folders.rules", manual = excluded, count = rules).into_owned()
+                            } else if excluded == 0 {
                                 t!("folders.choose").to_string()
                             } else {
                                 counted!("folders.excluded", excluded)

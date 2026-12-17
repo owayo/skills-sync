@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use snow::{Builder, TransportState};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     io::{Read, Write},
     net::TcpStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,8 +19,8 @@ use tempfile::NamedTempFile;
 use crate::{
     activity::Activity,
     engine::Engine,
-    model::{Blob, Catalog, Exclusions, valid_hash, validate},
-    storage::{remove_excluded, seal},
+    model::{Blob, Catalog, Exclusions, skill_key, valid_hash, validate},
+    storage::{marker_name, remove_excluded, seal},
 };
 
 const CHUNK: usize = 60 * 1024;
@@ -34,13 +34,16 @@ pub struct Hello {
     // Absent on older clients. Never advertise excluded names.
     #[serde(default)]
     selective: Option<bool>,
+    // Some peers can request markers before deciding which assets to fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) marker_first: Option<bool>,
 }
 
 pub struct Snapshot {
     pub hello: Hello,
     pub catalog: Arc<Catalog>,
     pub objects: PathBuf,
-    excluded: Exclusions,
+    pub(crate) excluded: Exclusions,
     seen: Mutex<BTreeMap<String, String>>,
 }
 
@@ -48,7 +51,7 @@ impl Snapshot {
     pub fn from_engine(engine: &Engine, name: String) -> Result<Self> {
         let catalog = engine.ledger.catalog.clone();
         let excluded = engine.scanner.excluded.clone();
-        let selective = Some(excluded.names().len() > 0);
+        let selective = Some(!excluded.is_empty());
         let mut hash = blake3::Hasher::new();
         serde_json::to_writer(&mut hash, &catalog)?;
         ensure!(
@@ -62,6 +65,7 @@ impl Snapshot {
                 id: engine.ledger.device.clone(),
                 digest,
                 selective,
+                marker_first: Some(excluded.has_body_rules()),
             },
             catalog,
             objects: engine.objects.clone(),
@@ -184,8 +188,15 @@ impl Connection {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    fn upload(&mut self, local: &Snapshot) -> Result<()> {
+    fn upload(&mut self, local: &Snapshot, marker_first: bool) -> Result<()> {
         self.send_json(&local.catalog)?;
+        if marker_first {
+            self.send_files(local)?;
+        }
+        self.send_files(local)
+    }
+
+    fn send_files(&mut self, local: &Snapshot) -> Result<()> {
         let requested: BTreeSet<String> = self.receive_json()?;
         let offered: BTreeSet<_> = local
             .catalog
@@ -210,21 +221,75 @@ impl Connection {
         Ok(())
     }
 
-    fn download(&mut self, local: &Snapshot) -> Result<Catalog> {
+    fn download(&mut self, local: &Snapshot, marker_first: bool) -> Result<Catalog> {
         let mut catalog: Catalog = self.receive_json()?;
         // Older peers may still advertise managed files. Never request their contents.
         remove_excluded(&mut catalog);
         catalog.retain(|path, _| !local.excluded.matches(path));
         validate(&catalog)?;
+        if local.excluded.has_body_rules() {
+            // Older senders accept one request per exchange. Stage that request
+            // in full, but only retain objects for skills that pass the rules.
+            let staged = tempfile::tempdir_in(&local.objects)?;
+            self.fetch(local, &catalog, staged.path(), marker_first)?;
+            let mut blocked = BTreeSet::new();
+            for (path, version) in &catalog {
+                let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
+                    continue;
+                };
+                let file = staged.path().join(&blob.hash);
+                let file = if file.try_exists()? {
+                    file
+                } else {
+                    local.objects.join(&blob.hash)
+                };
+                if local.excluded.body_match(File::open(file)?)?.is_some() {
+                    blocked.insert(skill_key(name));
+                }
+            }
+            if !blocked.is_empty() {
+                catalog.retain(|path, _| {
+                    !blocked.contains(&skill_key(path.split('/').next().unwrap()))
+                });
+            }
+            for (path, version) in &catalog {
+                if let Some(blob) = &version.value
+                    && (!marker_first || marker_name(path).is_some())
+                {
+                    let file = staged.path().join(&blob.hash);
+                    if file.try_exists()? {
+                        fs::rename(file, local.objects.join(&blob.hash))?;
+                    }
+                }
+            }
+            if !marker_first {
+                return Ok(catalog);
+            }
+        }
+        self.fetch(local, &catalog, &local.objects, false)?;
+        Ok(catalog)
+    }
+
+    fn fetch(
+        &mut self,
+        local: &Snapshot,
+        catalog: &Catalog,
+        destination: &Path,
+        markers_only: bool,
+    ) -> Result<()> {
         let mut needed: BTreeMap<&str, &Blob> = BTreeMap::new();
-        for blob in catalog.values().filter_map(|v| v.value.as_ref()) {
+        for blob in catalog
+            .iter()
+            .filter(|(path, _)| !markers_only || marker_name(path).is_some())
+            .filter_map(|(_, v)| v.value.as_ref())
+        {
             if !local.objects.join(&blob.hash).try_exists()? {
                 needed.insert(&blob.hash, blob);
             }
         }
         self.send_json(&needed.keys().collect::<Vec<_>>())?;
         for blob in needed.values() {
-            let mut temp = NamedTempFile::new_in(&local.objects)?;
+            let mut temp = NamedTempFile::new_in(destination)?;
             // The peer waits for our next message after the final chunk.
             // Hash as we write so it never has to wait for a second full read.
             let mut hash = blake3::Hasher::new();
@@ -239,14 +304,9 @@ impl Connection {
                 hash.update(bytes);
                 remaining -= bytes.len() as u64;
             }
-            seal(
-                temp,
-                &local.objects,
-                blob,
-                hash.finalize().to_hex().as_str(),
-            )?;
+            seal(temp, destination, blob, hash.finalize().to_hex().as_str())?;
         }
-        Ok(catalog)
+        Ok(())
     }
 }
 
@@ -306,12 +366,15 @@ pub fn exchange(
         }
     }
     let _transfer = activity.begin();
+    let split = local.hello.marker_first.is_some() && hello.marker_first.is_some();
+    let send_markers = split && hello.marker_first == Some(true);
+    let request_markers = split && local.hello.marker_first == Some(true);
     let remote = if client {
-        conn.upload(local)?;
-        conn.download(local)?
+        conn.upload(local, send_markers)?;
+        conn.download(local, request_markers)?
     } else {
-        let remote = conn.download(local)?;
-        conn.upload(local)?;
+        let remote = conn.download(local, request_markers)?;
+        conn.upload(local, send_markers)?;
         remote
     };
     if selective

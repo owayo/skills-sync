@@ -17,54 +17,8 @@ pub fn skill_key(name: &str) -> String {
     name.to_lowercase().nfc().collect()
 }
 
-// Keep display spelling in settings, but match the complete first component
-// consistently across case-insensitive volumes and macOS Unicode spellings.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(from = "Vec<String>", into = "Vec<String>")]
-pub struct Exclusions(Arc<BTreeMap<String, String>>);
-
-impl From<Vec<String>> for Exclusions {
-    fn from(names: Vec<String>) -> Self {
-        Self(Arc::new(
-            names.into_iter().map(|n| (skill_key(&n), n)).collect(),
-        ))
-    }
-}
-
-impl From<Exclusions> for Vec<String> {
-    fn from(value: Exclusions) -> Self {
-        value.names().cloned().collect()
-    }
-}
-
-impl Exclusions {
-    pub fn names(&self) -> impl ExactSizeIterator<Item = &String> {
-        self.0.values()
-    }
-
-    pub fn matches(&self, path: &str) -> bool {
-        !self.0.is_empty() && self.contains_key(&skill_key(path.split('/').next().unwrap()))
-    }
-
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.0.contains_key(key)
-    }
-
-    #[cfg(any(target_os = "macos", windows))]
-    pub fn set(&mut self, name: &str, excluded: bool) -> bool {
-        let key = skill_key(name);
-        if self.contains_key(&key) == excluded {
-            return false;
-        }
-        let names = Arc::make_mut(&mut self.0);
-        if excluded {
-            names.insert(key, name.to_owned());
-        } else {
-            names.remove(&key);
-        }
-        true
-    }
-}
+pub mod exclusions;
+pub use exclusions::Exclusions;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Blob {

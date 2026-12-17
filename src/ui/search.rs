@@ -24,6 +24,7 @@ fn bytes(text: &str, range: Range<usize>) -> Range<usize> {
 }
 
 pub(super) struct Search {
+    pub(super) placeholder: &'static str,
     text: String,
     anchor: usize,
     cursor: usize,
@@ -79,12 +80,25 @@ impl Search {
         window.focus(&focus, cx);
         Self {
             focus,
+            placeholder: "skills.search",
             text: String::new(),
             anchor: 0,
             cursor: 0,
             marked: None,
             layout: None,
         }
+    }
+
+    pub(super) fn value(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,7 +240,7 @@ impl Search {
             cx,
         );
         let (text, color) = if self.text.is_empty() {
-            (t!("skills.search"), MUTED)
+            (t!(self.placeholder), MUTED)
         } else {
             (self.text.as_str().into(), INK)
         };

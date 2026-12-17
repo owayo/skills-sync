@@ -10,8 +10,8 @@ use std::{
 use crate::{
     model::{Backup, Catalog, Exclusions, Ledger, Version, random_key, valid_hash, validate},
     storage::{
-        Scanner, check_root, excluded_path, install, management::Removal, remove_excluded,
-        save_json,
+        Scanner, check_root, excluded_path, install, management::Removal, marker_name,
+        remove_excluded, save_json,
     },
 };
 
@@ -88,7 +88,7 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
 // Retain the version clocks privately while excluded. Forget each mirror's
 // observations so that missing files are not interpreted as edits on resume.
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
-    if excluded.names().len() == 0 && ledger.suspended.is_empty() {
+    if excluded.is_empty() && ledger.suspended.is_empty() {
         return false;
     }
     let catalog = Arc::make_mut(&mut ledger.catalog);
@@ -112,7 +112,7 @@ impl Engine {
         Self::open_filtered(data, paths, Exclusions::default())
     }
 
-    pub fn open_filtered(data: &Path, paths: &[PathBuf], excluded: Exclusions) -> Result<Self> {
+    pub fn open_filtered(data: &Path, paths: &[PathBuf], mut excluded: Exclusions) -> Result<Self> {
         let file = data.join("ledger.json");
         let objects = data.join("objects");
         fs::create_dir_all(&objects)?;
@@ -126,8 +126,6 @@ impl Engine {
         };
         ensure!(valid_hash(&ledger.device), msg("error.device_id"));
         let mut detached = detach_excluded(data, &mut ledger)?;
-        detached |= apply_exclusions(&mut ledger, &excluded);
-        validate(&ledger.catalog)?;
         let mut bindings = std::collections::BTreeMap::new();
         for path in paths {
             ensure!(path.is_absolute(), msg("error.absolute"));
@@ -145,6 +143,12 @@ impl Engine {
             bindings.insert(path.clone(), root);
         }
         let roots = canonical_roots(paths, false)?;
+        let mut scanner = Scanner::default();
+        scanner
+            .bodies
+            .resolve_rules(&roots, &mut excluded, Some((&ledger, &objects)))?;
+        detached |= apply_exclusions(&mut ledger, &excluded);
+        validate(&ledger.catalog)?;
         // Removing a destination only detaches its observation. It must never
         // turn files in that folder into deletions on the other destinations.
         if detached || ledger.bindings != bindings {
@@ -159,7 +163,6 @@ impl Engine {
                 .all(|p| !base.starts_with(p) && !p.starts_with(&base)),
             msg("error.storage_overlap")
         );
-        let mut scanner = Scanner::default();
         scanner.excluded = excluded;
         Ok(Self {
             data: data.to_path_buf(),
@@ -219,6 +222,23 @@ impl Engine {
         approval: Option<&str>,
     ) -> Result<usize> {
         self.pending_delete = None;
+        if self.scanner.excluded.has_body_rules() {
+            // Check every mirror before comparing any files with their previous
+            // versions. A match in one folder protects the other copies too.
+            let mut excluded = self.scanner.excluded.clone();
+            self.scanner.bodies.resolve_rules(
+                &self.roots,
+                &mut excluded,
+                Some((&self.ledger, &self.objects)),
+            )?;
+            if excluded.body_hits != self.scanner.excluded.body_hits {
+                let mut updated = self.ledger.clone();
+                apply_exclusions(&mut updated, &excluded);
+                validate(&updated.catalog)?;
+                self.commit(updated)?;
+                self.scanner.excluded = excluded;
+            }
+        }
         let mut next = self.ledger.clone();
         let mut scans = Vec::new();
         self.skipped = 0;
@@ -268,6 +288,14 @@ impl Engine {
                 self.ledger.history.contains(backup),
                 msg("error.no_history")
             );
+            if self.scanner.excluded.has_body_rules() && marker_name(&backup.path).is_some() {
+                ensure!(valid_hash(&backup.blob.hash), msg("error.invalid_file"));
+                let file = fs::File::open(self.objects.join(&backup.blob.hash))?;
+                ensure!(
+                    self.scanner.excluded.body_match(file)?.is_none(),
+                    msg("error.excluded_restore")
+                );
+            }
             let edit = Version::edit(
                 next.catalog.get(&backup.path),
                 &next.device,

@@ -1,14 +1,15 @@
 use super::{search::Search, *};
 use crate::{
-    model::{Exclusions, skill_key},
-    storage::discover_skills,
+    model::{Exclusions, exclusions::Target, skill_key},
     storage::management::{Removal, Skill, inventory},
+    storage::{BodyCache, discover_skills},
 };
 use chrono::{DateTime, Local, Months, NaiveDate};
 use gpui::{Entity, ListAlignment, ListState, Subscription, Task, list};
 use std::{cmp::Reverse, collections::BTreeSet, sync::mpsc, time::SystemTime};
 
 mod preview;
+mod rules;
 use preview::Preview;
 
 const RED: u32 = 0xaf382d;
@@ -34,6 +35,10 @@ pub(super) enum Edit {
     Scope(Scope),
     HideExcluded(bool),
     Refresh,
+    Rules(bool),
+    RuleTarget(Target),
+    AddRule,
+    RemoveRule(usize),
     Toggle(usize),
     SelectMatches(bool),
     ClearSelection,
@@ -188,6 +193,8 @@ pub(super) struct Manager {
     rows: Rows,
     list: ListState,
     input: Entity<Search>,
+    rule_input: Option<Entity<Search>>,
+    rule_target: Target,
     _changes: Subscription,
     loading: Option<Task<()>>,
     removing: Option<mpsc::Receiver<Result<()>>>,
@@ -213,6 +220,8 @@ impl Manager {
         let mut manager = Self {
             input,
             _changes: changes,
+            rule_input: None,
+            rule_target: Target::Name,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
             rows: Rows::default(),
             loading: None,
@@ -220,6 +229,12 @@ impl Manager {
         };
         manager.refresh(settings, cx);
         manager
+    }
+
+    pub(super) fn refresh_rules(&mut self, settings: &Settings, cx: &mut Context<Screen>) {
+        if !self.rows.reviewing && self.removing.is_none() && self.loading.is_none() {
+            self.refresh(settings, cx);
+        }
     }
 
     fn refilter(&mut self, settings: &Settings) {
@@ -230,8 +245,9 @@ impl Manager {
 
     fn refresh(&mut self, settings: &Settings, cx: &mut Context<Screen>) {
         let roots = settings.folders.clone();
+        let mut excluded = settings.excluded_skills.clone();
         let scan = cx.background_spawn(async move {
-            match inventory(&roots, None) {
+            let (skills, mut error) = match inventory(&roots, None) {
                 Ok(skills) => (skills, None),
                 Err(error) => {
                     // A broken location must not prevent editing sync rules.
@@ -244,15 +260,20 @@ impl Manager {
                     include_known(&mut skills, names.iter());
                     (skills, Some(format!("{error:#}")))
                 }
+            };
+            if let Err(e) = BodyCache::default().resolve_rules(&roots, &mut excluded, None) {
+                error = Some(format!("{e:#}"));
             }
+            (skills, error, excluded.body_hits)
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let (mut skills, error) = scan.await;
+            let (mut skills, error, hits) = scan.await;
             let _ = this.update(cx, |view, cx| {
                 if let Ok(app) = &mut view.0
                     && let Some(manager) = &mut app.manager
                 {
                     manager.loading = None;
+                    app.settings.excluded_skills.body_hits = hits;
                     let rows = &mut manager.rows;
                     // Only preserve checked rows whose copies are still identical.
                     let mut selected = BTreeSet::new();
@@ -307,7 +328,7 @@ impl Dashboard {
     pub(super) fn manage(
         &mut self,
         edit: Edit,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Screen>,
     ) -> Result<()> {
         let manager = self.manager.as_mut().context(t!("error.open_manager"))?;
@@ -386,6 +407,50 @@ impl Dashboard {
                     counted!("skills.included_notice", changed)
                 };
                 self.notice = Some((message, now() + 4));
+                return Ok(());
+            }
+            Edit::Rules(open) => {
+                if open {
+                    let field = manager.rule_input.get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            let mut input = Search::create(window, cx);
+                            input.placeholder = "rules.placeholder";
+                            input
+                        })
+                    });
+                    field.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    manager.rule_input = None;
+                    manager
+                        .input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                return Ok(());
+            }
+            Edit::RuleTarget(target) => {
+                manager.rule_target = target;
+                if let Some(input) = &manager.rule_input {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
+                return Ok(());
+            }
+            Edit::AddRule | Edit::RemoveRule(_) => {
+                let Some(input) = manager.rule_input.clone() else {
+                    return Ok(());
+                };
+                let mut next = self.settings.excluded_skills.clone();
+                if let Edit::RemoveRule(index) = edit {
+                    next.remove_rule(index);
+                } else {
+                    next.add_rule(manager.rule_target, input.read(cx).value())?;
+                }
+                self.save_exclusions(next)?;
+                if matches!(edit, Edit::AddRule) {
+                    input.update(cx, |input, cx| input.clear(window, cx));
+                }
+                if let Some(manager) = &mut self.manager {
+                    manager.refresh(&self.settings, cx);
+                }
                 return Ok(());
             }
             Edit::Refresh => {
@@ -506,6 +571,7 @@ impl Manager {
         let selected = self.rows.selected.contains(&i);
         let review = self.rows.reviewing;
         let excluded = app.settings.excluded_skills.contains_key(&skill.key);
+        let matched = app.settings.excluded_skills.rule_for(&skill.key);
         let latest = last_modified(skill);
         let title = row()
             .flex_1()
@@ -561,21 +627,47 @@ impl Manager {
                         cx,
                     ))
                 })
-                .child(clickable(
-                    ("sync-skill", i),
-                    row()
-                        .gap_2()
-                        .py_1()
-                        .rounded_md()
-                        .hover(|d| d.bg(rgb(0xe9eef5)))
-                        .child(bold(state, 12., if excluded { MUTED } else { TEAL }))
-                        .child(switch(!excluded)),
-                    Action::Manage(Edit::SetExcluded {
-                        row: Some(i),
-                        excluded: !excluded,
-                    }),
-                    cx,
-                ))
+                .when_some(matched, |d, rule| {
+                    d.child(clickable(
+                        ("matched-rule", i),
+                        row()
+                            .gap_1()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .bg(rgb(0xe9eef5))
+                            .hover(|d| d.bg(rgb(0xdce6ef)))
+                            .child(icon("filter", 14., MUTED))
+                            .child(
+                                bold(
+                                    t!("rules.matched", keyword = &rule.keyword).into_owned(),
+                                    12.,
+                                    INK,
+                                )
+                                .max_w(px(148.))
+                                .truncate(),
+                            ),
+                        Action::Manage(Edit::Rules(true)),
+                        cx,
+                    ))
+                })
+                .when(matched.is_none(), |d| {
+                    d.child(clickable(
+                        ("sync-skill", i),
+                        row()
+                            .gap_2()
+                            .py_1()
+                            .rounded_md()
+                            .hover(|d| d.bg(rgb(0xe9eef5)))
+                            .child(bold(state, 12., if excluded { MUTED } else { TEAL }))
+                            .child(switch(!excluded)),
+                        Action::Manage(Edit::SetExcluded {
+                            row: Some(i),
+                            excluded: !excluded,
+                        }),
+                        cx,
+                    ))
+                })
         };
         let mut item = stack()
             .w_full()
@@ -652,7 +744,7 @@ impl Manager {
                     self.loading.is_none()
                         && rows.scope == Scope::All
                         && settings.hide_excluded_skills
-                        && settings.excluded_skills.names().len() > 0,
+                        && !settings.excluded_skills.is_empty(),
                     |d| {
                         d.child(button(
                             t!("skills.show_excluded"),
@@ -849,7 +941,11 @@ impl Manager {
                     LIGHT,
                 ));
         }
-        let excluded = app.settings.excluded_skills.names().len();
+        let excluded = rows
+            .skills
+            .iter()
+            .filter(|skill| app.settings.excluded_skills.contains_key(&skill.key))
+            .count();
         let (name, count) = if app.settings.hide_excluded_skills {
             (
                 t!("skills.included"),
@@ -991,7 +1087,17 @@ impl Manager {
                 .filter(|i| rows.selected.contains(i))
                 .count();
         let excluded = self.selected_exclusions(app);
-        let mixed = excluded > 0 && excluded < total;
+        let locked = rows
+            .selected
+            .iter()
+            .filter(|&&i| {
+                app.settings
+                    .excluded_skills
+                    .rule_for(&rows.skills[i].key)
+                    .is_some()
+            })
+            .count();
+        let mixed = excluded > 0 && (excluded < total || locked > 0);
         let ready = self.loading.is_none();
         let selection = stack()
             .flex_1()
@@ -1041,7 +1147,7 @@ impl Manager {
         footer
             .child(selection)
             .child(change(&t!("skills.exclude"), total - excluded, true))
-            .child(change(&t!("skills.include"), excluded, false))
+            .child(change(&t!("skills.include"), excluded - locked, false))
             .child(div().w(px(1.)).h(px(26.)).bg(rgb(LINE)))
             .child(batch_button(
                 t!("skills.delete").into(),
@@ -1083,6 +1189,21 @@ impl Manager {
                     row()
                         .gap_2()
                         .child(bold(t!("nav.skills"), 24., INK).flex_1())
+                        .child(button(
+                            t!(
+                                "rules.title",
+                                count = app.settings.excluded_skills.rules().len()
+                            )
+                            .into_owned(),
+                            if self.rule_input.is_some() {
+                                "close"
+                            } else {
+                                "filter"
+                            },
+                            self.rule_input.is_some(),
+                            Action::Manage(Edit::Rules(self.rule_input.is_none())),
+                            cx,
+                        ))
                         .when(rows.scope != Scope::Excluded, |d| {
                             let hide = app.settings.hide_excluded_skills;
                             d.child(clickable(
@@ -1107,7 +1228,13 @@ impl Manager {
                             cx,
                         )),
                 )
-                .child(self.guidance(app))
+                .when(
+                    self.rule_input.is_none() || app.sync_error().is_some(),
+                    |d| d.child(self.guidance(app)),
+                )
+                .when_some(self.rule_input.as_ref(), |d, input| {
+                    d.child(self.rule_panel(input, &app.settings.excluded_skills, cx))
+                })
                 .child(
                     row()
                         .gap_2()
@@ -1397,4 +1524,32 @@ fn review_includes_selections_hidden_by_the_current_filter() {
     rows.filter(&settings);
     rows.select_matches(false);
     assert!(rows.selected.is_empty());
+}
+
+#[test]
+fn keyword_rules_filter_selections() {
+    let mut settings = Settings {
+        excluded_skills: Exclusions::from(vec!["home".into()]),
+        ..Default::default()
+    };
+    let rules = &mut settings.excluded_skills;
+    rules.add_rule(Target::Name, "draft").unwrap();
+    rules.add_rule(Target::Body, "private").unwrap();
+    rules.body_hits = std::sync::Arc::new([("review".to_owned(), 1)].into());
+    let mut rows = Rows::default();
+    let names = ["build", "home", "my-draft", "review"].map(str::to_string);
+    include_known(&mut rows.skills, names.iter());
+    rows.filter(&settings);
+    rows.select_matches(true);
+    let (included, changed) = rows.exclusions_after(&settings.excluded_skills, None, false);
+    assert_eq!(changed, 1);
+    assert!(included.matches("my-draft") && included.matches("review"));
+    assert!(!included.matches("home"));
+    settings.hide_excluded_skills = true;
+    rows.filter(&settings);
+    assert_eq!(rows.visible, [0]);
+    assert_eq!(rows.selected, BTreeSet::from([0]));
+    rows.scope = Scope::Excluded;
+    rows.filter(&settings);
+    assert_eq!(rows.visible, [1, 2, 3]);
 }

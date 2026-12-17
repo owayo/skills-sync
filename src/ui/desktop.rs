@@ -175,6 +175,15 @@ impl Dashboard {
         if let Some(report) = self.worker.reports.lock().unwrap().take()
             && self.settings.enabled
         {
+            if let Some(applied) = &report.rule_matches
+                && applied.rules() == self.settings.excluded_skills.rules()
+                && applied.body_hits != self.settings.excluded_skills.body_hits
+            {
+                self.settings.excluded_skills.body_hits = applied.body_hits.clone();
+                if let Some(manager) = &mut self.manager {
+                    manager.refresh_rules(&self.settings, cx);
+                }
+            }
             self.report = report;
             cx.notify();
         }

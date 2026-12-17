@@ -132,7 +132,7 @@ pub struct Settings {
     pub manual: Option<Ipv4Addr>,
     #[serde(default)]
     pub folders: Vec<PathBuf>,
-    #[serde(default)]
+    #[serde(flatten)]
     pub excluded_skills: Exclusions,
     #[serde(default)]
     pub hide_excluded_skills: bool,
@@ -200,6 +200,7 @@ impl Settings {
 
 #[derive(Default, Clone)]
 pub struct Report {
+    pub rule_matches: Option<Arc<Exclusions>>,
     pub skills: Arc<Vec<(String, usize)>>,
     pub history: Arc<Vec<Backup>>,
     pub peers: BTreeMap<String, (String, String, u64)>,
@@ -314,7 +315,9 @@ fn run(
     // Event bursts collapse into one pass. Polling remains active when the OS
     // drops notifications or a volume does not support recursive watches.
     let roots = engine.roots.clone();
-    let excluded = settings.excluded_skills.clone();
+    let mut excluded = settings.excluded_skills.clone();
+    // A marker edit can make a previously excluded skill eligible again.
+    excluded.body_hits = Default::default();
     let _watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // A rename can move a skill into or out of a managed directory.
         let changed = match event {
@@ -422,10 +425,10 @@ fn run(
                 report.checked = now();
                 report.skipped = engine.skipped;
                 report.history = engine.ledger.history.clone();
-                if network
-                    .as_ref()
-                    .is_none_or(|net| !Arc::ptr_eq(&net.shared.catalog, &engine.ledger.catalog))
-                {
+                if network.as_ref().is_none_or(|net| {
+                    !Arc::ptr_eq(&net.shared.catalog, &engine.ledger.catalog)
+                        || net.shared.excluded.body_hits != engine.scanner.excluded.body_hits
+                }) {
                     let mut counts: BTreeMap<&str, usize> =
                         engine.ledger.skills().into_iter().map(|n| (n, 0)).collect();
                     for (name, v) in engine.ledger.catalog.iter() {
@@ -442,6 +445,9 @@ fn run(
                             .collect(),
                     );
                     let published = snapshot(&engine, layout)?;
+                    if published.excluded.has_body_rules() {
+                        report.rule_matches = Some(Arc::new(published.excluded.clone()));
+                    }
                     if let Some(net) = &mut network {
                         net.publish(published);
                     } else {
