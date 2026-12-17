@@ -11,6 +11,7 @@ use std::{cmp::Reverse, collections::BTreeSet, sync::mpsc, time::SystemTime};
 mod preview;
 mod rules;
 use preview::Preview;
+use rules::{RuleEditor, RulePane};
 
 const RED: u32 = 0xaf382d;
 
@@ -35,10 +36,12 @@ pub(super) enum Edit {
     Scope(Scope),
     HideExcluded(bool),
     Refresh,
-    Rules(bool),
+    Rules,
     RuleTarget(Target),
-    AddRule,
-    RemoveRule(usize),
+    OpenRule(Option<usize>),
+    ReviewRule(usize),
+    SaveRule,
+    RemoveRule,
     Toggle(usize),
     SelectMatches(bool),
     ClearSelection,
@@ -193,8 +196,7 @@ pub(super) struct Manager {
     rows: Rows,
     list: ListState,
     input: Entity<Search>,
-    rule_input: Option<Entity<Search>>,
-    rule_target: Target,
+    rule_pane: Option<RulePane>,
     _changes: Subscription,
     loading: Option<Task<()>>,
     removing: Option<mpsc::Receiver<Result<()>>>,
@@ -220,8 +222,7 @@ impl Manager {
         let mut manager = Self {
             input,
             _changes: changes,
-            rule_input: None,
-            rule_target: Target::Name,
+            rule_pane: None,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
             rows: Rows::default(),
             loading: None,
@@ -296,8 +297,10 @@ impl Manager {
                         }
                     }
                     rows.selected = selected;
+                    let top = manager.list.logical_scroll_top();
                     rows.skills = skills;
                     manager.refilter(&app.settings);
+                    manager.list.scroll_to(top);
                     cx.notify();
                 }
             });
@@ -347,7 +350,17 @@ impl Dashboard {
                 cx.open_with_system(&rows.skills[i].locations[j].display);
                 return Ok(());
             }
-            Edit::Scope(scope) => rows.scope = scope,
+            Edit::Scope(scope) => {
+                if manager.rule_pane.take().is_some() {
+                    manager
+                        .input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                    if scope == rows.scope {
+                        return Ok(());
+                    }
+                }
+                rows.scope = scope;
+            }
             Edit::HideExcluded(hide) => {
                 // This preference only affects the list. Leave the sync worker running.
                 let next = Settings {
@@ -409,46 +422,42 @@ impl Dashboard {
                 self.notice = Some((message, now() + 4));
                 return Ok(());
             }
-            Edit::Rules(open) => {
-                if open {
-                    let field = manager.rule_input.get_or_insert_with(|| {
-                        cx.new(|cx| {
-                            let mut input = Search::create(window, cx);
-                            input.placeholder = "rules.placeholder";
-                            input
-                        })
-                    });
-                    field.update(cx, |input, cx| input.focus(window, cx));
-                } else {
-                    manager.rule_input = None;
-                    manager
-                        .input
-                        .update(cx, |input, cx| input.focus(window, cx));
-                }
+            Edit::Rules => {
+                manager.rule_pane = Some(RulePane::List);
+                return Ok(());
+            }
+            Edit::OpenRule(index) => {
+                manager.rule_pane = Some(RulePane::Editor(RuleEditor::new(
+                    index,
+                    &self.settings.excluded_skills,
+                    window,
+                    cx,
+                )));
+                return Ok(());
+            }
+            Edit::ReviewRule(index) => {
+                manager.rule_pane = Some(RulePane::Removing(index));
                 return Ok(());
             }
             Edit::RuleTarget(target) => {
-                manager.rule_target = target;
-                if let Some(input) = &manager.rule_input {
-                    input.update(cx, |input, cx| input.focus(window, cx));
+                if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
+                    editor.target = target;
+                    editor.input.update(cx, |input, cx| input.focus(window, cx));
                 }
                 return Ok(());
             }
-            Edit::AddRule | Edit::RemoveRule(_) => {
-                let Some(input) = manager.rule_input.clone() else {
-                    return Ok(());
-                };
+            Edit::SaveRule | Edit::RemoveRule => {
                 let mut next = self.settings.excluded_skills.clone();
-                if let Edit::RemoveRule(index) = edit {
-                    next.remove_rule(index);
-                } else {
-                    next.add_rule(manager.rule_target, input.read(cx).value())?;
+                match (&manager.rule_pane, edit) {
+                    (Some(RulePane::Removing(index)), Edit::RemoveRule) => next.remove_rule(*index),
+                    (Some(RulePane::Editor(editor)), Edit::SaveRule) => {
+                        next.save_rule(editor.index, editor.target, editor.input.read(cx).value())?;
+                    }
+                    _ => return Ok(()),
                 }
                 self.save_exclusions(next)?;
-                if matches!(edit, Edit::AddRule) {
-                    input.update(cx, |input, cx| input.clear(window, cx));
-                }
                 if let Some(manager) = &mut self.manager {
+                    manager.rule_pane = Some(RulePane::List);
                     manager.refresh(&self.settings, cx);
                 }
                 return Ok(());
@@ -627,7 +636,13 @@ impl Manager {
                         cx,
                     ))
                 })
-                .when_some(matched, |d, rule| {
+                .when_some(matched, |d, index| {
+                    let rule = &app.settings.excluded_skills.rules()[index];
+                    let reason = if rule.matches_name(&skill.key) {
+                        t!("rules.matched_name", keyword = &rule.keyword)
+                    } else {
+                        t!("rules.matched_body", keyword = &rule.keyword)
+                    };
                     d.child(clickable(
                         ("matched-rule", i),
                         row()
@@ -639,15 +654,11 @@ impl Manager {
                             .hover(|d| d.bg(rgb(0xdce6ef)))
                             .child(icon("filter", 14., MUTED))
                             .child(
-                                bold(
-                                    t!("rules.matched", keyword = &rule.keyword).into_owned(),
-                                    12.,
-                                    INK,
-                                )
-                                .max_w(px(148.))
-                                .truncate(),
+                                bold(reason.into_owned(), 12., INK)
+                                    .max_w(px(148.))
+                                    .truncate(),
                             ),
-                        Action::Manage(Edit::Rules(true)),
+                        Action::Manage(Edit::OpenRule(Some(index))),
                         cx,
                     ))
                 })
@@ -954,17 +965,34 @@ impl Manager {
         } else {
             (t!("skills.all"), rows.skills.len())
         };
-        for (scope, name, symbol, count) in [
-            (Scope::All, name, "layers", count),
+        for (i, (scope, name, symbol, count)) in [
+            (Some(Scope::All), name, "layers", count),
             (
-                Scope::Selected,
+                Some(Scope::Selected),
                 t!("skills.selected"),
                 "check",
                 rows.selected.len(),
             ),
-            (Scope::Excluded, t!("skills.excluded"), "filter", excluded),
-        ] {
-            let active = rows.scope == scope;
+            (
+                Some(Scope::Excluded),
+                t!("skills.excluded"),
+                "filter",
+                excluded,
+            ),
+            (
+                None,
+                t!("rules.title"),
+                "rules",
+                app.settings.excluded_skills.rules().len(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = match scope {
+                Some(scope) => self.rule_pane.is_none() && scope == rows.scope,
+                None => self.rule_pane.is_some(),
+            };
             let color = if active { MINT } else { LIGHT };
             let tab = row()
                 .gap_2()
@@ -978,36 +1006,37 @@ impl Manager {
                 .child(div().flex_1())
                 .child(bold(count.to_string(), 13., color));
             rail = rail.child(clickable(
-                ("scope", scope as usize),
+                ("scope", i),
                 tab,
-                Action::Manage(Edit::Scope(scope)),
+                Action::Manage(scope.map_or(Edit::Rules, Edit::Scope)),
                 cx,
             ));
         }
-        rail.child(self.inactivity_filter(cx))
-            .child(div().flex_1())
-            .child(app.language_picker(cx))
-            .child(clickable(
-                "back-from-management",
-                row()
-                    .gap_2()
-                    .py_3()
-                    .px_2()
-                    .rounded_lg()
-                    .hover(|d| d.bg(rgb(0x2a405c)))
-                    .child(icon("back", 17., MINT))
-                    .child(bold(
-                        if app.settings.key.is_empty() {
-                            t!("nav.back_home")
-                        } else {
-                            t!("nav.back_overview")
-                        },
-                        14.,
-                        WHITE,
-                    )),
-                Action::Page(Page::Overview),
-                cx,
-            ))
+        rail.when(self.rule_pane.is_none(), |rail| {
+            rail.child(self.inactivity_filter(cx))
+        })
+        .child(div().flex_1())
+        .child(clickable(
+            "back-from-management",
+            row()
+                .gap_2()
+                .py_3()
+                .px_2()
+                .rounded_lg()
+                .hover(|d| d.bg(rgb(0x2a405c)))
+                .child(icon("back", 17., MINT))
+                .child(bold(
+                    if app.settings.key.is_empty() {
+                        t!("nav.back_home")
+                    } else {
+                        t!("nav.back_overview")
+                    },
+                    14.,
+                    WHITE,
+                )),
+            Action::Page(Page::Overview),
+            cx,
+        ))
     }
 
     fn selected_exclusions(&self, app: &Dashboard) -> usize {
@@ -1177,7 +1206,11 @@ impl Manager {
 
     pub(super) fn panel(&self, app: &Dashboard, cx: &Context<Screen>) -> Div {
         let rows = &self.rows;
+        let frame = row().size_full().bg(rgb(BG)).child(self.rail(app, cx));
         let mut content = stack().h_full().flex_1().min_w_0().p_6().gap_3();
+        if let Some(pane) = &self.rule_pane {
+            return frame.child(pane.panel(self, app, cx));
+        }
         if rows.reviewing {
             content = content.child(self.review(app));
             if app.failure.is_some() || app.report.error.is_some() {
@@ -1189,21 +1222,6 @@ impl Manager {
                     row()
                         .gap_2()
                         .child(bold(t!("nav.skills"), 24., INK).flex_1())
-                        .child(button(
-                            t!(
-                                "rules.title",
-                                count = app.settings.excluded_skills.rules().len()
-                            )
-                            .into_owned(),
-                            if self.rule_input.is_some() {
-                                "close"
-                            } else {
-                                "filter"
-                            },
-                            self.rule_input.is_some(),
-                            Action::Manage(Edit::Rules(self.rule_input.is_none())),
-                            cx,
-                        ))
                         .when(rows.scope != Scope::Excluded, |d| {
                             let hide = app.settings.hide_excluded_skills;
                             d.child(clickable(
@@ -1228,13 +1246,7 @@ impl Manager {
                             cx,
                         )),
                 )
-                .when(
-                    self.rule_input.is_none() || app.sync_error().is_some(),
-                    |d| d.child(self.guidance(app)),
-                )
-                .when_some(self.rule_input.as_ref(), |d, input| {
-                    d.child(self.rule_panel(input, &app.settings.excluded_skills, cx))
-                })
+                .child(self.guidance(app))
                 .child(
                     row()
                         .gap_2()
@@ -1247,15 +1259,11 @@ impl Manager {
                         .child(self.sort_options(cx)),
                 );
         }
-        row()
-            .size_full()
-            .bg(rgb(BG))
-            .child(self.rail(app, cx))
-            .child(
-                content
-                    .child(self.items(&app.settings, cx))
-                    .child(self.footer(app, cx)),
-            )
+        frame.child(
+            content
+                .child(self.items(&app.settings, cx))
+                .child(self.footer(app, cx)),
+        )
     }
 }
 
@@ -1533,8 +1541,8 @@ fn keyword_rules_filter_selections() {
         ..Default::default()
     };
     let rules = &mut settings.excluded_skills;
-    rules.add_rule(Target::Name, "draft").unwrap();
-    rules.add_rule(Target::Body, "private").unwrap();
+    rules.save_rule(None, Target::Name, "draft").unwrap();
+    rules.save_rule(None, Target::Body, "private").unwrap();
     rules.body_hits = std::sync::Arc::new([("review".to_owned(), 1)].into());
     let mut rows = Rows::default();
     let names = ["build", "home", "my-draft", "review"].map(str::to_string);

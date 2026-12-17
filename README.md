@@ -61,7 +61,7 @@ For a portable copy, extract the macOS `.tar.gz` or Windows `.zip` archive. If n
 
 ## Quickstart
 
-In the sidebar, set Language to Auto, 日本語, or English. Auto uses the first supported language in your system preferences and falls back to English. The choice takes effect immediately and stays on this computer. It does not translate the contents of your skills.
+In Settings, set Language to Auto, 日本語, or English. Auto uses the first supported language in your system preferences and falls back to English. The choice takes effect immediately and stays on this computer. It does not translate the contents of your skills.
 
 The first sync merges the selected folders. **After that, edits and deletions travel in both directions.** [Exclude any skills you want to keep local](#exclude-skills) on each computer before starting.
 
@@ -105,11 +105,11 @@ For excluded skills, this computer stops sending, receiving, and copying files b
 
 ### Exclude skills by keyword
 
-In Manage skills, open “Exclusion rules”. Choose “Skill name” or “SKILL.md text” for each rule, enter a keyword, and select “Add”. This saves the rule on this computer. For example, a name rule for `draft` excludes both `draft` and `Draft-review`.
+In the Manage skills sidebar, choose “Exclusion rules” → “Add rule”. Enter a keyword, choose where to look for it, then select “Add”. The default, “Skill name or SKILL.md”, checks both fields. For example, `draft` excludes a skill named `Draft-review` and a skill named `review` whose `SKILL.md` contains `draft`. You can also choose “Name only” or “SKILL.md only”.
 
 Rules also apply to new and edited skills. A partial match on any rule excludes the whole skill, regardless of case. Text rules search the entire `SKILL.md`, including its front matter. If any local copy matches, the rule covers all copies of that skill on this computer.
 
-A matching keyword appears in place of the sync switch. Select it to open the rules. “Remove rule” leaves other rules and manual exclusions in place.
+The matching field and keyword appear in place of the sync switch. Select them or choose “Edit” next to a saved rule to change its search field or keyword. Select “Save changes” to apply the rule on this computer. “Back to skills” restores your previous filters. Removing a rule keeps the skill files, other rules and manual exclusions in place.
 
 To check incoming skills against text rules, this computer temporarily receives their `SKILL.md` files. Older peers that cannot send those files first may also send other files temporarily. The app keeps excluded content out of your sync folders. Keywords stay on this computer.
 
@@ -189,7 +189,7 @@ Both computers must be running Skills Sync at the same time to exchange changes.
 
 ### Start at login
 
-The “Start at login” switch is on by default. You can find it on the initial screen and in Connections. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) on Windows.
+The “Start at login” switch is on by default. You can find it on the initial screen and in Settings. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) on Windows.
 
 Turn the switch off to stop launching at login. If you move the app, start it from the new location, then switch the setting off and back on to update the path. To stop syncing now, choose “Pause”. The pause persists across logins.
 

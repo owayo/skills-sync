@@ -101,9 +101,13 @@ impl Search {
         window.focus(&self.focus, cx);
     }
 
-    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.replace(0..self.text.len(), "", false, None, window, cx);
+        self.replace(0..self.text.len(), text, false, None, window, cx);
+    }
+
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text("", window, cx);
     }
 
     fn selection(&self) -> Range<usize> {

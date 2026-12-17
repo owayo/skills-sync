@@ -37,12 +37,14 @@ enum Page {
     Skills,
     History,
     Connection,
+    Preferences,
 }
-const PAGES: [(Page, &str, &str); 4] = [
+const PAGES: [(Page, &str, &str); 5] = [
     (Page::Overview, "home", "nav.overview"),
     (Page::Skills, "layers", "nav.skills"),
     (Page::History, "history", "nav.history"),
     (Page::Connection, "key", "nav.connection"),
+    (Page::Preferences, "settings", "nav.settings"),
 ];
 
 #[derive(Clone)]
@@ -270,6 +272,8 @@ impl Dashboard {
                 next.auto_start = !next.auto_start;
                 if !next.key.is_empty() {
                     crate::startup::save(&self.layout, &self.settings, &next)?;
+                } else {
+                    self.layout.save(&next)?;
                 }
                 if let Some(proposal) = self.proposed.as_mut() {
                     proposal.auto_start = next.auto_start;
@@ -414,7 +418,12 @@ impl Dashboard {
     }
 
     fn language_picker(&self, cx: &Context<Screen>) -> Div {
-        let mut choices = row().h(px(34.)).rounded_lg().bg(rgb(0x263b54)).p(px(3.));
+        let mut choices = row()
+            .h(px(44.))
+            .rounded_lg()
+            .bg(rgb(0xe5ebf2))
+            .p_1()
+            .gap_1();
         for (choice, name) in [
             (Language::System, t!("language.auto")),
             (Language::Ja, "日本語".into()),
@@ -426,9 +435,9 @@ impl Dashboard {
                 .flex_1()
                 .justify_center()
                 .rounded_md()
-                .when(selected, |d| d.bg(rgb(MINT)))
-                .when(!selected, |d| d.hover(|s| s.bg(rgb(0x334d69))))
-                .child(bold(name, 12., if selected { NAVY } else { WHITE }));
+                .when(selected, |d| d.bg(rgb(TEAL)))
+                .when(!selected, |d| d.hover(|s| s.bg(rgb(WHITE))))
+                .child(bold(name, 14., if selected { WHITE } else { INK }));
             choices = choices.child(clickable(
                 ("language", choice as usize),
                 tab,
@@ -436,10 +445,13 @@ impl Dashboard {
                 cx,
             ));
         }
-        stack()
-            .gap_1()
-            .flex_shrink_0()
-            .child(label(t!("language.label"), 12., LIGHT))
+        card()
+            .child(
+                stack()
+                    .gap_1()
+                    .child(bold(t!("language.label"), 15., INK))
+                    .child(label(t!("language.hint"), 13., MUTED)),
+            )
             .child(choices)
     }
 
@@ -480,23 +492,28 @@ impl Dashboard {
             );
         } else {
             rail = rail.child(div().h_8());
-            for (page, symbol, title) in PAGES {
-                let selected = self.page == page;
-                let ink = if selected { MINT } else { 0xc3cfe3 };
-                let tab = row()
-                    .gap_3()
-                    .h(px(44.))
-                    .px_3()
-                    .rounded_lg()
-                    .when(selected, |d| d.bg(rgb(0x263b54)))
-                    .hover(|d| d.bg(rgb(0x2a405c)))
-                    .child(icon(symbol, 18., ink))
-                    .child(bold(t!(title), 14., ink));
-                rail = rail.child(clickable(title, tab, Action::Page(page), cx));
+        }
+        for (page, symbol, title) in PAGES {
+            if first && page != Page::Preferences {
+                continue;
             }
+            let selected = self.page == page;
+            let ink = if selected { MINT } else { 0xc3cfe3 };
+            let tab = row()
+                .gap_3()
+                .h(px(44.))
+                .px_3()
+                .rounded_lg()
+                .when(selected, |d| d.bg(rgb(0x263b54)))
+                .hover(|d| d.bg(rgb(0x2a405c)))
+                .child(icon(symbol, 18., ink))
+                .child(bold(t!(title), 14., ink));
+            rail = rail.child(clickable(title, tab, Action::Page(page), cx));
+        }
+        if !first {
             rail = rail.child(div().flex_1());
         }
-        rail.child(self.language_picker(cx)).child(
+        rail.child(
             stack()
                 .mt_2()
                 .border_t_1()
@@ -831,6 +848,10 @@ impl Dashboard {
     fn contents(&self, cx: &Context<Screen>) -> Div {
         match self.page {
             Page::Overview => self.overview(cx),
+            Page::Preferences => stack()
+                .gap_4()
+                .child(self.language_picker(cx))
+                .child(card().child(self.login_switch(cx))),
             Page::Connection => {
                 let mut connection = card()
                     .child(bold(t!("connection.title"), 16., INK))
@@ -858,7 +879,6 @@ impl Dashboard {
                 }
                 stack()
                     .gap_4()
-                    .child(card().child(self.login_switch(cx)))
                     .child(
                         card()
                             .child(
@@ -957,7 +977,22 @@ impl Dashboard {
         }
         let mut body = stack().gap_4().p_8();
         let first = self.settings.key.is_empty();
-        if !first && self.draft.is_none() {
+        if self.page == Page::Preferences {
+            body = body.child(
+                row()
+                    .justify_between()
+                    .child(bold(t!("nav.settings"), 25., INK))
+                    .when(first, |d| {
+                        d.child(button(
+                            t!("nav.back_home"),
+                            "back",
+                            false,
+                            Action::Page(Page::Overview),
+                            cx,
+                        ))
+                    }),
+            );
+        } else if !first && self.draft.is_none() {
             let title = PAGES.iter().find(|v| v.0 == self.page).unwrap().2;
             let status = Status::current(&self.settings, &self.report, self.busy);
             let ok = matches!(status, Status::Ready | Status::Syncing);
@@ -1010,7 +1045,7 @@ impl Dashboard {
         }
         body = body.child(if let Some(draft) = &self.draft {
             self.edit_folders(draft, cx)
-        } else if first {
+        } else if first && self.page == Page::Overview {
             self.welcome(cx)
         } else {
             self.contents(cx)

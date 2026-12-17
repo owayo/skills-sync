@@ -977,8 +977,8 @@ fn management_rejects_link_substitution_and_linked_trash() {
 fn keyword_rules() -> model::Exclusions {
     use model::exclusions::Target;
     let mut rules = model::Exclusions::default();
-    rules.add_rule(Target::Name, " Draft ").unwrap();
-    rules.add_rule(Target::Body, "社外秘").unwrap();
+    rules.save_rule(None, Target::Name, " Draft ").unwrap();
+    rules.save_rule(None, Target::Body, "社外秘").unwrap();
     rules
 }
 
@@ -991,12 +991,16 @@ fn keyword_settings_round_trip() {
     .unwrap();
     let excluded = &mut settings.excluded_skills;
     assert!(excluded.rules().is_empty());
-    assert!(excluded.add_rule(Target::Name, "  ").is_err());
-    assert!(excluded.add_rule(Target::Body, &"あ".repeat(342)).is_err());
-    excluded.add_rule(Target::Name, " Draft ").unwrap();
-    assert!(excluded.add_rule(Target::Name, "DRAFT").is_err());
-    excluded.add_rule(Target::Body, "draft").unwrap();
-    excluded.add_rule(Target::Body, "café日本").unwrap();
+    assert!(excluded.save_rule(None, Target::Name, "  ").is_err());
+    assert!(
+        excluded
+            .save_rule(None, Target::Body, &"あ".repeat(342))
+            .is_err()
+    );
+    excluded.save_rule(None, Target::Name, " Draft ").unwrap();
+    assert!(excluded.save_rule(None, Target::Name, "DRAFT").is_err());
+    excluded.save_rule(None, Target::Body, "draft").unwrap();
+    excluded.save_rule(None, Target::Body, "café日本").unwrap();
     excluded.body_hits = Arc::new([("other".to_string(), 1)].into());
     let saved = serde_json::to_value(&settings).unwrap();
     assert_eq!(
@@ -1160,4 +1164,86 @@ fn keyword_body_rules_changed_peer() {
     sync(&mut a, &mut b);
     a.check(MARKER, b"public again");
     assert!(!a.roots[0].join("review/asset").exists());
+}
+
+#[test]
+fn keyword_either_settings() {
+    use model::exclusions::Target;
+
+    let mut rules: model::Exclusions = serde_json::from_str(
+        r#"{
+        "excluded_skills":["local"],
+        "exclusion_rules":[{"target":"name","keyword":"Draft"},{"target":"body","keyword":"old"}]
+    }"#,
+    )
+    .unwrap();
+    assert!(!rules.matches("older/data"));
+    assert_eq!(rules.body_match(b"Draft".as_slice()).unwrap(), None);
+    rules.body_hits = Arc::new([("review".to_owned(), 1)].into());
+    assert!(rules.save_rule(Some(1), Target::Name, " DRAFT ").is_err());
+    assert_eq!(rules.rule_for("review"), Some(1));
+    rules.save_rule(Some(1), Target::Either, "café").unwrap();
+    assert_eq!(rules.rule_for("review"), None);
+    assert_eq!(rules.rules().len(), 2);
+    assert!(
+        rules
+            .save_rule(None, Target::Either, "CAFE\u{301}")
+            .is_err()
+    );
+    let saved = serde_json::to_value(&rules).unwrap();
+    assert_eq!(saved["exclusion_rules"][1]["target"], "either");
+    let mut rules: model::Exclusions = serde_json::from_value(saved).unwrap();
+    assert_eq!(rules.rule_for(&model::skill_key("my-CAFE\u{301}")), Some(1));
+    assert_eq!(
+        rules.body_match("My CAFÉ guide".as_bytes()).unwrap(),
+        Some(1)
+    );
+    assert!(!rules.matches("other/café"));
+    rules.save_rule(Some(1), Target::Name, "café").unwrap();
+    assert!(!rules.has_body_rules());
+    assert!(rules.matches("local/data") && rules.matches("my-draft/SKILL.md"));
+}
+
+#[test]
+fn keyword_either_transfers() {
+    use model::exclusions::Target;
+
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    let mut rules = model::Exclusions::default();
+    rules.save_rule(None, Target::Either, "private").unwrap();
+    a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules).unwrap();
+    for (pc, side) in [(&mut a, "left"), (&mut b, "right")] {
+        for (kind, text) in [
+            ("PRIVATE-name", "public"),
+            ("body", "Keep Private"),
+            ("private-both", "private"),
+            ("ok", "share"),
+        ] {
+            let skill = format!("{side}-{kind}");
+            pc.write(0, &format!("{skill}/SKILL.md"), text);
+            pc.write(0, &format!("{skill}/private.txt"), "private");
+        }
+        pc.scan();
+    }
+    assert_eq!(a.engine.ledger.catalog.len(), 2);
+    assert_eq!(a.engine.scanner.excluded.body_hits.len(), 1);
+    assert_eq!(a.engine.scanner.excluded.body_hits["left-body"], 0);
+    // No request for a marker that can already be excluded by its name.
+    let marker = b.engine.ledger.catalog["right-PRIVATE-name/SKILL.md"]
+        .value
+        .as_ref()
+        .unwrap();
+    fs::remove_file(b.engine.objects.join(&marker.hash)).unwrap();
+    sync(&mut a, &mut b);
+    for kind in ["PRIVATE-name", "body", "private-both"] {
+        assert!(!a.roots[1].join(format!("left-{kind}")).exists());
+        assert!(!a.roots[0].join(format!("right-{kind}")).exists());
+        assert!(!b.roots[0].join(format!("left-{kind}")).exists());
+    }
+    a.check("right-ok/private.txt", b"private");
+    b.check("left-ok/SKILL.md", b"share");
+    a.write(0, "left-body/SKILL.md", "published");
+    a.scan();
+    a.check("left-body/SKILL.md", b"published");
+    assert!(!a.roots[1].join("left-private-both").exists());
 }

@@ -235,7 +235,7 @@ impl BodyCache {
         for root in roots {
             for dir in skill_directories(root)? {
                 let key = skill_key(&dir.file_name().unwrap().to_string_lossy());
-                if excluded.rule_for(&key).is_some() || hits.contains_key(&key) {
+                if hits.contains_key(&key) || excluded.name_match(&key).is_some() {
                     continue;
                 }
                 local_skills.insert(key.clone());

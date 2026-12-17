@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, io::Read, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
+    Either,
     Name,
     Body,
 }
@@ -46,6 +47,14 @@ impl Rule {
             keyword: keyword.into(),
             needle: skill_key(keyword),
         })
+    }
+
+    pub fn matches_name(&self, key: &str) -> bool {
+        matches!(self.target, Target::Name | Target::Either) && key.contains(&self.needle)
+    }
+
+    fn uses_body(&self) -> bool {
+        matches!(self.target, Target::Body | Target::Either)
     }
 }
 
@@ -108,7 +117,7 @@ impl Exclusions {
     }
 
     pub fn has_body_rules(&self) -> bool {
-        self.rules.iter().any(|r| r.target == Target::Body)
+        self.rules.iter().any(Rule::uses_body)
     }
 
     pub fn matches(&self, path: &str) -> bool {
@@ -119,11 +128,17 @@ impl Exclusions {
         self.manual.0.contains_key(key) || self.rule_for(key).is_some()
     }
 
-    pub fn rule_for(&self, key: &str) -> Option<&Rule> {
-        self.rules
-            .iter()
-            .find(|r| r.target == Target::Name && key.contains(&r.needle))
-            .or_else(|| self.body_hits.get(key).and_then(|&i| self.rules.get(i)))
+    pub fn rule_for(&self, key: &str) -> Option<usize> {
+        self.name_match(key).or_else(|| {
+            self.body_hits
+                .get(key)
+                .copied()
+                .filter(|&i| i < self.rules.len())
+        })
+    }
+
+    pub fn name_match(&self, key: &str) -> Option<usize> {
+        self.rules.iter().position(|rule| rule.matches_name(key))
     }
 
     // Search the entire document, including long lines. Retain enough input
@@ -132,7 +147,7 @@ impl Exclusions {
         let Some(longest) = self
             .rules
             .iter()
-            .filter(|r| r.target == Target::Body)
+            .filter(|r| r.uses_body())
             .map(|r| r.needle.len())
             .max()
         else {
@@ -151,7 +166,7 @@ impl Exclusions {
             if let Some(i) = self
                 .rules
                 .iter()
-                .position(|r| r.target == Target::Body && text.contains(&r.needle))
+                .position(|r| r.uses_body() && text.contains(&r.needle))
             {
                 return Ok(Some(i));
             }
@@ -161,16 +176,22 @@ impl Exclusions {
     }
 
     #[cfg(any(test, target_os = "macos", windows))]
-    pub fn add_rule(&mut self, target: Target, keyword: &str) -> Result<()> {
+    pub fn save_rule(&mut self, index: Option<usize>, target: Target, keyword: &str) -> Result<()> {
         let new = Rule::new(target, keyword)?;
         ensure!(
             !self
                 .rules
                 .iter()
-                .any(|r| r.target == target && r.needle == new.needle),
+                .enumerate()
+                .any(|(i, r)| { Some(i) != index && r.target == target && r.needle == new.needle }),
             msg("rules.duplicate")
         );
-        self.rules.push(new);
+        if let Some(i) = index {
+            self.rules[i] = new;
+            self.body_hits = Arc::default();
+        } else {
+            self.rules.push(new);
+        }
         Ok(())
     }
 
