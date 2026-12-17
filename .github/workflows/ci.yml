@@ -30,6 +30,7 @@ jobs:
           cache: false
       - run: make setup
       - run: make ci
+      - run: make test-install
 
   build:
     needs: quality
@@ -62,6 +63,10 @@ jobs:
       - name: Test native build
         if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
         run: cargo test --release --locked --target ${{ matrix.target }}
+      - name: Test local Windows install and update
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/local-windows.ps1 -Action test-install -ExecutablePath "target/${{ matrix.target }}/release/skills-sync.exe"
       - name: Archive portable app
         shell: bash
         run: bash packaging/archive.sh "${{ matrix.target }}"

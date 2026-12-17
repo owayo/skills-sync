@@ -213,7 +213,22 @@ PC 間の同期には、両方でアプリが起動している必要があり�
 
 ## 開発
 
-[mise](https://mise.jdx.dev/) と Make が使える環境では、`make setup` で指定のツールチェーンをインストールできます。`make ci` は CI と同じ整形チェック、Clippy、テストを実行します。
+引数なしの `make` でタスクの一覧を表示します。初回は `make setup` で [mise](https://mise.jdx.dev/) のツールと Cargo の依存を取得します。Windows では Git Bash と GNU Make を使います。PATH 上の Rust を使う場合は `make SYSTEM_TOOLS=1 build` のように指定します。
+
+| コマンド | 動作 |
+| --- | --- |
+| `make build` / `make release` | デバッグ版 / リリース版をビルド |
+| `make bundle` | リリース版の macOS アプリを作成。Windows では実行ファイルの場所を表示 |
+| `make install` / `make run` | 起動中のアプリを終了し、リリース版に更新して起動 |
+| `make dev` | 同じ場所にデバッグ版をインストールして開く |
+| `make ci` / `make test-install` | 整形チェック・Clippy・テスト / 一時フォルダでのインストール・更新・削除の検証 |
+| `make uninstall` | 同期フォルダ、設定、履歴を残して開発用アプリを削除 |
+
+`make install`、`make run`、`make dev` は、新しいビルドの準備ができてから、インストール先で実行中のアプリに終了を要求します。終了を確認してから入れ替え、新しいアプリを起動します。初回もインストール後に起動します。
+
+macOS のインストール先は `/Applications` です。`~/Applications` に既存のアプリがあれば、そちらを更新します。ローカル署名には、利用できる場合は既存の証明書を再利用します。`CODESIGN_IDENTITY` で証明書を指定でき、`make verify-sign` で署名を確認できます。
+
+Windows のインストール先は `%LOCALAPPDATA%\Programs\Skills Sync` です。配布版がすでにある場合は別のフォルダを選びます。どちらの OS でも `make install INSTALL_DIR="$HOME/Applications"` のように保存先を指定できます。削除時も同じ `INSTALL_DIR` を指定してください。
 
 ### ソースからビルド
 

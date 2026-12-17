@@ -213,7 +213,22 @@ When the history exceeds 2,048 entries, the app retains the newest 1,024 in the 
 
 ## Development
 
-With [mise](https://mise.jdx.dev/) and Make installed, run `make setup` to install the pinned toolchain. Run `make ci` for the same formatting, Clippy, and test checks as CI.
+Run `make` to list tasks. Start with `make setup` to install the [mise](https://mise.jdx.dev/) toolchain and fetch Cargo dependencies. On Windows, use Git Bash and GNU Make. To use Rust from your PATH, run a task with `SYSTEM_TOOLS=1`, for example `make SYSTEM_TOOLS=1 build`.
+
+| Command | Action |
+| --- | --- |
+| `make build` / `make release` | Build the debug or release executable |
+| `make bundle` | Create the release app on macOS or print the executable path on Windows |
+| `make install` / `make run` | Stop the running app, install the release build and launch it |
+| `make dev` | Install the debug build in the same location and open it |
+| `make ci` / `make test-install` | Run formatting checks, Clippy and tests, or test installation, update and removal in a temporary folder |
+| `make uninstall` | Remove the local app and keep sync folders, settings and history |
+
+`make install`, `make run` and `make dev` prepare the new build before asking the app at the selected destination to quit. They wait for it to exit before replacing it and launch the new build automatically, including on first install.
+
+On macOS, Make installs in `/Applications` unless you already have a copy in `~/Applications`. Make reuses the existing local signing certificate when available. Set `CODESIGN_IDENTITY` to choose a certificate and run `make verify-sign` to verify the installed app.
+
+On Windows, the default location is `%LOCALAPPDATA%\Programs\Skills Sync`. Choose a separate folder if you already use the Windows installer. On either platform you can set a custom destination, for example `make install INSTALL_DIR="$HOME/Applications"`. Use the same `INSTALL_DIR` when uninstalling.
 
 ### Build from source
 
