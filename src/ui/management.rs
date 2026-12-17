@@ -6,7 +6,12 @@ use crate::{
 };
 use chrono::{DateTime, Local, Months, NaiveDate};
 use gpui::{Entity, ListAlignment, ListState, Subscription, Task, list};
-use std::{cmp::Reverse, collections::BTreeSet, sync::mpsc, time::SystemTime};
+use std::{
+    cmp::Reverse,
+    collections::BTreeSet,
+    sync::{Arc, mpsc},
+    time::SystemTime,
+};
 
 mod preview;
 mod rules;
@@ -57,7 +62,7 @@ pub(super) enum Edit {
 
 #[derive(Default)]
 struct Rows {
-    skills: Vec<Skill>,
+    skills: Arc<Vec<Skill>>,
     visible: Vec<usize>,
     selected: BTreeSet<usize>,
     query: String,
@@ -298,7 +303,10 @@ impl Manager {
                     }
                     rows.selected = selected;
                     let top = manager.list.logical_scroll_top();
-                    rows.skills = skills;
+                    rows.skills = Arc::new(skills);
+                    if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
+                        editor.update_matches(&rows.skills, cx);
+                    }
                     manager.refilter(&app.settings);
                     manager.list.scroll_to(top);
                     cx.notify();
@@ -427,12 +435,9 @@ impl Dashboard {
                 return Ok(());
             }
             Edit::OpenRule(index) => {
-                manager.rule_pane = Some(RulePane::Editor(RuleEditor::new(
-                    index,
-                    &self.settings.excluded_skills,
-                    window,
-                    cx,
-                )));
+                let mut editor = RuleEditor::new(index, &self.settings.excluded_skills, window, cx);
+                editor.update_matches(&rows.skills, cx);
+                manager.rule_pane = Some(RulePane::Editor(editor));
                 return Ok(());
             }
             Edit::ReviewRule(index) => {
@@ -441,7 +446,10 @@ impl Dashboard {
             }
             Edit::RuleTarget(target) => {
                 if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
-                    editor.target = target;
+                    if editor.target != target {
+                        editor.target = target;
+                        editor.update_matches(&rows.skills, cx);
+                    }
                     editor.input.update(cx, |input, cx| input.focus(window, cx));
                 }
                 return Ok(());
@@ -1296,7 +1304,7 @@ fn sort_and_filter_use_the_latest_copy_and_keep_selections() {
         ..Settings::default()
     };
     let mut rows = Rows {
-        skills: inventory(&roots, None).unwrap(),
+        skills: inventory(&roots, None).unwrap().into(),
         today: NaiveDate::from_ymd_opt(2024, 5, 31).unwrap(),
         order: Order::Oldest,
         ..Rows::default()
@@ -1343,7 +1351,7 @@ fn hiding_exclusions_removes_only_excluded_selections_and_keeps_the_excluded_vie
     };
     let mut rows = Rows::default();
     let names = ["build", "build-log", "review"].map(str::to_string);
-    include_known(&mut rows.skills, names.iter());
+    include_known(Arc::make_mut(&mut rows.skills), names.iter());
     rows.filter(&settings);
     rows.select_matches(true);
     assert_eq!(rows.visible, [0, 1, 2]);
@@ -1383,7 +1391,7 @@ fn newly_excluded_rows_leave_the_filtered_list_until_included_again() {
     };
     let mut rows = Rows::default();
     include_known(
-        &mut rows.skills,
+        Arc::make_mut(&mut rows.skills),
         ["docs".to_owned(), "review".to_owned()].iter(),
     );
     rows.filter(&settings);
@@ -1424,7 +1432,7 @@ fn exclusion_actions_preserve_unrelated_rules_and_checked_rows_across_searches()
     let mut rows = Rows::default();
     let names = ["Build", "build-log", "設計", "build"].map(str::to_string);
     include_known(
-        &mut rows.skills,
+        Arc::make_mut(&mut rows.skills),
         names.iter().chain(settings.excluded_skills.names()),
     );
     assert_eq!(rows.skills.len(), 4);
@@ -1466,13 +1474,13 @@ fn missing_exclusions_can_be_cleared_but_never_sent_for_deletion() {
         ..Settings::default()
     };
     let mut rows = Rows {
-        skills: inventory(&[root], None).unwrap(),
+        skills: inventory(&[root], None).unwrap().into(),
         scope: Scope::Excluded,
         ..Rows::default()
     };
     let active = ["REVIEW".to_string(), "missing".to_string()];
     include_known(
-        &mut rows.skills,
+        Arc::make_mut(&mut rows.skills),
         settings.excluded_skills.names().chain(active.iter()),
     );
     assert_eq!(rows.skills.len(), 2);
@@ -1508,7 +1516,7 @@ fn review_includes_selections_hidden_by_the_current_filter() {
         ..Settings::default()
     };
     let mut rows = Rows {
-        skills: inventory(&[home.path().to_owned()], None).unwrap(),
+        skills: inventory(&[home.path().to_owned()], None).unwrap().into(),
         query: "al".into(),
         ..Rows::default()
     };
@@ -1546,7 +1554,7 @@ fn keyword_rules_filter_selections() {
     rules.body_hits = std::sync::Arc::new([("review".to_owned(), 1)].into());
     let mut rows = Rows::default();
     let names = ["build", "home", "my-draft", "review"].map(str::to_string);
-    include_known(&mut rows.skills, names.iter());
+    include_known(Arc::make_mut(&mut rows.skills), names.iter());
     rows.filter(&settings);
     rows.select_matches(true);
     let (included, changed) = rows.exclusions_after(&settings.excluded_skills, None, false);

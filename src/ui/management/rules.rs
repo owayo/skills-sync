@@ -1,5 +1,8 @@
 use super::*;
 
+mod matches;
+use matches::Matches;
+
 pub(super) enum RulePane {
     List,
     Editor(RuleEditor),
@@ -10,6 +13,8 @@ pub(super) struct RuleEditor {
     pub input: Entity<Search>,
     pub target: Target,
     pub index: Option<usize>,
+    matches: Matches,
+    _changes: Subscription,
 }
 
 impl RuleEditor {
@@ -30,10 +35,22 @@ impl RuleEditor {
                 field.replace_text(&rule.keyword, window, cx)
             });
         }
+        let changes = cx.subscribe(&input, |screen, field, _: &String, cx| {
+            if let Ok(app) = &mut screen.0
+                && let Some(manager) = &mut app.manager
+                && let Some(RulePane::Editor(editor)) = &mut manager.rule_pane
+                && editor.input == field
+            {
+                editor.update_matches(&manager.rows.skills, cx);
+                cx.notify();
+            }
+        });
         Self {
             input,
             index,
             target: rule.map_or(Target::Either, |r| r.target),
+            matches: Matches::Empty,
+            _changes: changes,
         }
     }
 
@@ -67,7 +84,7 @@ impl RuleEditor {
             let option = row()
                 .gap_3()
                 .px_3()
-                .py_3()
+                .py_2()
                 .rounded_lg()
                 .border_1()
                 .border_color(rgb(if active { TEAL } else { LINE }))
@@ -110,6 +127,8 @@ impl RuleEditor {
             }));
         let editing = self.index.is_some();
         card()
+            .p_4()
+            .gap_3()
             .child(
                 stack()
                     .gap_2()
@@ -182,7 +201,9 @@ impl RulePane {
             .child(header)
             .when_some(app.sync_error(), |d, error| d.child(label(error, 13., RED)));
         let panel = match self {
-            Self::Editor(editor) => panel.child(editor.form(cx)),
+            Self::Editor(editor) => panel
+                .child(editor.form(cx))
+                .child(editor.matches.panel(&manager.rows.skills)),
             Self::Removing(i) => {
                 let rule = &excluded.rules()[*i];
                 panel.child(

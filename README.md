@@ -105,7 +105,7 @@ For excluded skills, this computer stops sending, receiving, and copying files b
 
 ### Exclude skills by keyword
 
-In the Manage skills sidebar, choose “Exclusion rules” → “Add rule”. Enter a keyword, choose where to look for it, then select “Add”. The default, “Skill name or SKILL.md”, checks both fields. For example, `draft` excludes a skill named `Draft-review` and a skill named `review` whose `SKILL.md` contains `draft`. You can also choose “Name only” or “SKILL.md only”.
+In the Manage skills sidebar, choose “Exclusion rules” → “Add rule”. Enter a keyword and choose where to look for it. The list below the form previews skills that match the rule you’re adding or editing. Review the matches, then select “Add”. The default, “Skill name or SKILL.md”, checks both fields. For example, `draft` excludes a skill named `Draft-review` and a skill named `review` whose `SKILL.md` contains `draft`. You can also choose “Name only” or “SKILL.md only”.
 
 Rules also apply to new and edited skills. A partial match on any rule excludes the whole skill, regardless of case. Text rules search the entire `SKILL.md`, including its front matter. If any local copy matches, the rule covers all copies of that skill on this computer.
 

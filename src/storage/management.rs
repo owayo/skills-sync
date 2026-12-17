@@ -23,16 +23,20 @@ pub struct Location {
 impl Location {
     pub const PREVIEW_LIMIT: usize = 256 * 1024;
 
-    pub fn read_skill_preview(&self) -> Result<(String, bool)> {
-        use std::io::Read;
-
+    pub fn open_skill_file(&self) -> Result<fs::File> {
         // The inventory can outlive a sync, a removed copy, or a retargeted root.
         safe_directory(&self.path)?;
         ensure!(
             self.display.canonicalize()? == self.path && has_marker(&self.path)?,
             msg("error.refresh_location")
         );
-        let file = fs::File::open(self.path.join("SKILL.md"))?;
+        Ok(fs::File::open(self.path.join("SKILL.md"))?)
+    }
+
+    pub fn read_skill_preview(&self) -> Result<(String, bool)> {
+        use std::io::Read;
+
+        let file = self.open_skill_file()?;
         let mut bytes = Vec::new();
         file.take(Self::PREVIEW_LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;

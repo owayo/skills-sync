@@ -366,7 +366,9 @@ impl EntityInputHandler for Search {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
+        if self.marked.take().is_some() {
+            cx.emit(self.text.clone());
+        }
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }

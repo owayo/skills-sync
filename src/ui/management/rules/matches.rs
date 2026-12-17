@@ -1,0 +1,293 @@
+use super::*;
+use crate::storage::{MAX_SIZE, management::Location};
+use std::{
+    io::{self, Read},
+    sync::Weak,
+    time::Duration,
+};
+
+const MATCH_HEIGHT: f32 = 38.;
+
+pub(super) enum Matches {
+    Empty,
+    Checking {
+        _job: Task<()>,
+        _token: Arc<()>,
+    },
+    Ready {
+        result: Arc<Results>,
+        list: ListState,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Field {
+    Name,
+    Body,
+}
+
+#[derive(Default)]
+pub(super) struct Results {
+    hits: Vec<(usize, Field)>,
+    unreadable: usize,
+}
+
+// Dropping the editor or replacing a query also stops a large file mid-scan.
+struct PreviewReader<'a, R> {
+    file: R,
+    token: &'a Weak<()>,
+}
+
+impl<R: Read> Read for PreviewReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.token.strong_count() == 0 {
+            return Ok(0);
+        }
+        self.file.read(buf)
+    }
+}
+
+fn matches_file(rule: &Exclusions, location: &Location, token: &Weak<()>) -> Result<bool> {
+    let file = location.open_skill_file()?;
+    ensure!(file.metadata()?.len() <= MAX_SIZE, t!("error.file_limit"));
+    let input = PreviewReader {
+        file: file.take(MAX_SIZE + 1),
+        token,
+    };
+    Ok(rule.body_match(input)?.is_some())
+}
+
+fn find_matches(skills: &[Skill], rule: &Exclusions, token: &Weak<()>) -> Results {
+    let mut result = Results::default();
+    let check_body = rule.has_body_rules();
+    'skills: for (i, skill) in skills.iter().enumerate() {
+        if token.strong_count() == 0 {
+            break;
+        }
+        if rule.name_match(&skill.key).is_some() {
+            result.hits.push((i, Field::Name));
+        } else if check_body {
+            let mut failed = false;
+            for location in &skill.locations {
+                if token.strong_count() == 0 {
+                    break 'skills;
+                }
+                match matches_file(rule, location, token) {
+                    Ok(true) => {
+                        result.hits.push((i, Field::Body));
+                        continue 'skills;
+                    }
+                    Ok(false) => {}
+                    Err(_) => failed = true,
+                }
+            }
+            result.unreadable += usize::from(failed);
+        }
+    }
+    result
+}
+
+impl RuleEditor {
+    pub(in crate::ui::management) fn update_matches(
+        &mut self,
+        skills: &Arc<Vec<Skill>>,
+        cx: &mut Context<Screen>,
+    ) {
+        let input = self.input.read(cx);
+        let mut rule = Exclusions::default();
+        if input.composing() || rule.save_rule(None, self.target, input.value()).is_err() {
+            self.matches = Matches::Empty;
+            return;
+        }
+
+        // The editor exclusively owns the token. A late completion can only
+        // publish results while this exact query and inventory are current.
+        let token = Arc::new(());
+        let current = Arc::downgrade(&token);
+        let worker = current.clone();
+        let skills = Arc::clone(skills);
+        let delay = cx.background_executor().timer(Duration::from_millis(220));
+        let scan = cx.background_spawn(async move {
+            delay.await;
+            find_matches(&skills, &rule, &worker)
+        });
+        let job = cx.spawn(async move |this, cx| {
+            let result = scan.await;
+            let _ = this.update(cx, |view, cx| {
+                if current.strong_count() != 0
+                    && let Ok(app) = &mut view.0
+                    && let Some(manager) = &mut app.manager
+                    && let Some(RulePane::Editor(editor)) = &mut manager.rule_pane
+                {
+                    let list = ListState::new(result.hits.len(), ListAlignment::Top, px(80.));
+                    editor.matches = Matches::Ready {
+                        result: Arc::new(result),
+                        list,
+                    };
+                    cx.notify();
+                }
+            });
+        });
+        self.matches = Matches::Checking {
+            _job: job,
+            _token: token,
+        };
+    }
+}
+
+impl Matches {
+    pub(super) fn panel(&self, skills: &Arc<Vec<Skill>>) -> Div {
+        let mut header =
+            row()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .child(bold(t!("rules.preview_title"), 14., INK));
+        let mut body = card().p_0().gap_0().overflow_hidden();
+        if let Self::Ready { result, .. } = self {
+            header = header.child(bold(counted!("skills.count", result.hits.len()), 13., TEAL));
+        }
+        body = body.child(header);
+        let message = match self {
+            Self::Empty => t!("rules.preview_hint"),
+            Self::Checking { .. } => t!("rules.preview_loading"),
+            Self::Ready {
+                result,
+                list: state,
+            } => {
+                if result.unreadable != 0 {
+                    body = body.child(
+                        label(
+                            counted!("rules.preview_unreadable", result.unreadable),
+                            13.,
+                            RED,
+                        )
+                        .px_4()
+                        .pb_2(),
+                    );
+                }
+                if !result.hits.is_empty() {
+                    let result = Arc::clone(result);
+                    let skills = Arc::clone(skills);
+                    let height = MATCH_HEIGHT * result.hits.len().min(6) as f32;
+                    return body.child(
+                        list(state.clone(), move |index, _, _| {
+                            let (i, field) = result.hits[index];
+                            match_row(&skills[i], field).into_any_element()
+                        })
+                        .h(px(height))
+                        .w_full(),
+                    );
+                }
+                t!("rules.preview_empty")
+            }
+        };
+        body.child(label(message, 13., MUTED).px_4().pb_3())
+    }
+}
+
+fn match_row(skill: &Skill, field: Field) -> Div {
+    let source = match field {
+        Field::Name => t!("rules.preview_name"),
+        Field::Body => "SKILL.md".into(),
+    };
+    row()
+        .w_full()
+        .h(px(MATCH_HEIGHT))
+        .px_4()
+        .gap_2()
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .child(icon("layers", 16., MUTED))
+        .child(
+            label(skill.name.clone(), 14., INK)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .child(
+            bold(source, 12., TEAL)
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .bg(rgb(0xeaf9f4)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn draft_matches_sync_across_targets_and_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = [temp.path().join("work"), temp.path().join("home")];
+        let long = format!("{}DRAFT", "x".repeat(Location::PREVIEW_LIMIT + 1));
+        for (root, name, text) in [
+            (0, "Draft-notes", "draft"),
+            (0, "my-draft", "public"),
+            (0, "review", "public"),
+            (1, "review", long.as_str()),
+            (1, "shared", "public"),
+        ] {
+            let dir = roots[root].join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), text).unwrap();
+            fs::write(dir.join("draft.txt"), "draft").unwrap();
+        }
+        let skills = inventory(&roots, None).unwrap();
+        let token = Arc::new(());
+        let check = |target| {
+            let mut draft = Exclusions::default();
+            draft.save_rule(None, target, " dRaFt ").unwrap();
+            let result = find_matches(&skills, &draft, &Arc::downgrade(&token));
+            assert_eq!(result.unreadable, 0);
+            BodyCache::default()
+                .resolve_rules(&roots, &mut draft, None)
+                .unwrap();
+            for (i, skill) in skills.iter().enumerate() {
+                assert_eq!(
+                    draft.contains_key(&skill.key),
+                    result.hits.iter().any(|(hit, _)| *hit == i)
+                );
+            }
+            result.hits
+        };
+        assert_eq!(check(Target::Name), [(0, Field::Name), (1, Field::Name)]);
+        assert_eq!(check(Target::Body), [(0, Field::Body), (2, Field::Body)]);
+        assert_eq!(
+            check(Target::Either),
+            [(0, Field::Name), (1, Field::Name), (2, Field::Body)]
+        );
+    }
+
+    #[test]
+    fn draft_skips_unneeded_files_and_stops_cancelled_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for name in ["draft", "gone", "review"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("SKILL.md"), "draft").unwrap();
+        }
+        let skills = inventory(std::slice::from_ref(&root), None).unwrap();
+        for name in ["draft", "gone"] {
+            fs::remove_file(root.join(name).join("SKILL.md")).unwrap();
+        }
+        let token = Arc::new(());
+        let current = Arc::downgrade(&token);
+        let mut draft = Exclusions::default();
+        draft.save_rule(None, Target::Either, "draft").unwrap();
+        let result = find_matches(&skills, &draft, &current);
+        assert_eq!(result.unreadable, 1);
+        assert_eq!(result.hits, [(0, Field::Name), (2, Field::Body)]);
+        let mut reader = PreviewReader {
+            file: b"draft".as_slice(),
+            token: &current,
+        };
+        assert_eq!(reader.read(&mut [0; 1]).unwrap(), 1);
+        drop(token);
+        assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+        assert!(find_matches(&skills, &draft, &current).hits.is_empty());
+    }
+}
