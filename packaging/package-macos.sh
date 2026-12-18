@@ -8,8 +8,9 @@ output=${3:?Pass the destination .pkg}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/root"
-lipo -verify_arch arm64 "$arm"
-lipo -verify_arch x86_64 "$intel"
+# Keep the input before -verify_arch and check one architecture per invocation across Xcode versions.
+lipo "$arm" -verify_arch arm64
+lipo "$intel" -verify_arch x86_64
 lipo -create "$arm" "$intel" -output "$stage/skills-sync"
 CODESIGN_IDENTITY=- sh "$(dirname "$0")/bundle-macos.sh" "$stage/skills-sync"
 mv "$stage/Skills Sync.app" "$stage/root/"
@@ -30,7 +31,7 @@ pkgutil --expand-full "$output" "$stage/check"
 installed="$stage/check/Payload/Skills Sync.app"
 codesign --verify --strict --all-architectures "$installed"
 for arch in arm64 x86_64; do
-    lipo -verify_arch "$arch" "$installed/Contents/MacOS/skills-sync"
+    lipo "$installed/Contents/MacOS/skills-sync" -verify_arch "$arch"
 done
 test "$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")" = "$version"
 icon=$(plutil -extract CFBundleIconFile raw "$installed/Contents/Info.plist")
