@@ -526,6 +526,18 @@ fn agents_skills_is_selected_by_default_only_when_it_is_a_directory() {
 }
 
 #[test]
+fn nested_marker_counts_as_a_file_of_its_parent_skill() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "parent");
+    pc.write(0, "review/examples/SKILL.md", "example");
+    pc.scan();
+    assert_eq!(pc.engine.ledger.skill_counts(), [("review".into(), 2)]);
+    fs::remove_file(pc.roots[0].join("review/examples/SKILL.md")).unwrap();
+    pc.scan();
+    assert_eq!(pc.engine.ledger.skill_counts(), [("review".into(), 1)]);
+}
+
+#[test]
 fn profiles_are_opt_in_and_custom_folders_survive_restart() {
     let temp = tempdir().unwrap();
     let home = temp.path().to_owned();

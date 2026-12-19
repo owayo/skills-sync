@@ -160,7 +160,7 @@ impl Default for Settings {
 
 impl Settings {
     fn validate_key(&self) -> Result<()> {
-        // The picker can be saved before a group has been created or joined.
+        // グループの作成・参加前でもフォルダの選択を保存できる。
         if self.enabled || !self.key.is_empty() {
             self.secret()?;
         }
@@ -313,14 +313,14 @@ fn run(
         ..Default::default()
     };
     let (tx, events) = mpsc::sync_channel(1);
-    // Event bursts collapse into one pass. Polling remains active when the OS
-    // drops notifications or a volume does not support recursive watches.
+    // 連続する通知は一度のスキャンにまとめる。通知の欠落や再帰監視に
+    // 対応しないボリュームを考慮し、定期スキャンも続ける。
     let roots = engine.roots.clone();
     let mut excluded = settings.excluded_skills.clone();
-    // A marker edit can make a previously excluded skill eligible again.
+    // SKILL.md の編集により、除外中のスキルが再び対象になることがある。
     excluded.body_hits = Default::default();
     let _watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // A rename can move a skill into or out of a managed directory.
+        // 名前変更ではスキルが監視対象の内外を移動し得る。
         let changed = match event {
             Err(_) => true,
             Ok(event) if event.need_rescan() => true,
@@ -430,21 +430,7 @@ fn run(
                     !Arc::ptr_eq(&net.shared.catalog, &engine.ledger.catalog)
                         || net.shared.excluded.body_hits != engine.scanner.excluded.body_hits
                 }) {
-                    let mut counts: BTreeMap<&str, usize> =
-                        engine.ledger.skills().into_iter().map(|n| (n, 0)).collect();
-                    for (name, v) in engine.ledger.catalog.iter() {
-                        if v.value.is_some()
-                            && let Some(count) = counts.get_mut(name.split('/').next().unwrap())
-                        {
-                            *count += 1;
-                        }
-                    }
-                    report.skills = Arc::new(
-                        counts
-                            .into_iter()
-                            .map(|(n, count)| (n.into(), count))
-                            .collect(),
-                    );
+                    report.skills = Arc::new(engine.ledger.skill_counts());
                     let published = snapshot(&engine, layout)?;
                     if published.excluded.has_body_rules() {
                         report.rule_matches = Some(Arc::new(published.excluded.clone()));

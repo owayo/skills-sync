@@ -1,7 +1,7 @@
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,7 +30,7 @@ pub struct Blob {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Version {
     pub clock: Clock,
-    // A missing value is a deletion, retained even after all peers have seen it.
+    // 削除は値なしで記録し、全端末への伝播後も記録を保持する。
     pub value: Option<Blob>,
 }
 
@@ -95,7 +95,7 @@ pub fn validate(catalog: &Catalog) -> Result<()> {
             );
             total += blob.size;
             ensure!(total <= 8_u64 << 30, msg("error.size_limit"));
-            // Reject aliases at every path component, including parent folders.
+            // 親フォルダも含め、同じパスに異なる表記が混在する場合は拒否する。
             for end in path.match_indices('/').map(|(i, _)| i).chain([path.len()]) {
                 let prefix = &path[..end];
                 let previous = spellings.entry(prefix.to_lowercase()).or_insert(prefix);
@@ -136,8 +136,8 @@ impl Version {
 }
 
 impl Ledger {
-    // Causally newer changes win. For independent edits use a stable ordering
-    // (live before deleted), then join both clocks to avoid replaying the loser.
+    // 因果関係があれば新しい変更を採用する。独立した編集では削除より実体を優先し、
+    // 両方の時計を統合して採用されなかった変更の再適用を防ぐ。
     pub fn merge(&mut self, path: &str, mut incoming: Version) -> Result<()> {
         if let Some(old) = self.catalog.get(path) {
             if covers(&old.clock, &incoming.clock) {
@@ -174,11 +174,21 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn skills(&self) -> BTreeSet<&str> {
-        self.catalog
-            .iter()
-            .filter(|(_, v)| v.value.is_some())
-            .filter_map(|(p, _)| p.strip_suffix("/SKILL.md"))
+    pub fn skill_counts(&self) -> Vec<(String, usize)> {
+        let mut counts = BTreeMap::new();
+        for (path, version) in self.catalog.iter() {
+            if version.value.is_some()
+                && let Some((name, relative)) = path.split_once('/')
+            {
+                let (files, has_marker) = counts.entry(name).or_insert((0, false));
+                *files += 1;
+                *has_marker |= relative == "SKILL.md";
+            }
+        }
+        counts
+            .into_iter()
+            .filter(|(_, (_, has_marker))| *has_marker)
+            .map(|(name, (files, _))| (name.to_owned(), files))
             .collect()
     }
 }
