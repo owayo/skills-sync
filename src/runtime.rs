@@ -59,10 +59,11 @@ impl Layout {
     }
 
     pub fn defaults(home: &Path) -> Vec<PathBuf> {
-        let mut paths = vec![home.join(".claude/skills"), home.join(".agents/skills")];
-        let legacy = home.join(".codex/skills");
-        if legacy.is_dir() {
-            paths.push(legacy);
+        let mut paths = vec![home.join(".claude/skills")];
+        for path in [home.join(".agents/skills"), home.join(".codex/skills")] {
+            if path.is_dir() {
+                paths.push(path);
+            }
         }
         paths
     }

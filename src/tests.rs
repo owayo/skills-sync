@@ -511,6 +511,21 @@ fn stream_large_file() {
 }
 
 #[test]
+fn agents_skills_is_selected_by_default_only_when_it_is_a_directory() {
+    let home = tempdir().unwrap();
+    let agents = home.path().join(".agents/skills");
+    fs::create_dir(home.path().join(".agents")).unwrap();
+    assert!(!runtime::Layout::defaults(home.path()).contains(&agents));
+
+    fs::write(&agents, b"").unwrap();
+    assert!(!runtime::Layout::defaults(home.path()).contains(&agents));
+
+    fs::remove_file(&agents).unwrap();
+    fs::create_dir(&agents).unwrap();
+    assert!(runtime::Layout::defaults(home.path()).contains(&agents));
+}
+
+#[test]
 fn profiles_are_opt_in_and_custom_folders_survive_restart() {
     let temp = tempdir().unwrap();
     let home = temp.path().to_owned();
@@ -537,7 +552,7 @@ fn profiles_are_opt_in_and_custom_folders_survive_restart() {
     settings.key = model::random_key().unwrap();
     layout.save(&settings).unwrap();
     let restored = layout.load().unwrap();
-    assert_eq!(restored.folders.len(), 4);
+    assert_eq!(restored.folders, settings.folders);
     assert!(restored.folders.contains(&work));
     assert!(restored.folders.contains(&custom));
     assert!(!restored.folders.contains(&personal));

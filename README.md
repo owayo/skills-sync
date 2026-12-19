@@ -81,7 +81,7 @@ Skills Sync looks for profiles each time you open Sync folders → Add or edit. 
 
 | Source | Folders |
 | --- | --- |
-| Selected by default | [Claude Code](https://code.claude.com/docs/en/skills) at `~/.claude/skills`, [Codex](https://developers.openai.com/codex/skills/) at `~/.agents/skills`, and `~/.codex/skills` if it exists |
+| Selected by default | `~/.claude/skills` for [Claude Code](https://code.claude.com/docs/en/skills). For [Codex](https://developers.openai.com/codex/skills/), each existing directory is selected (`~/.agents/skills` and `~/.codex/skills`). |
 | Additional profiles | The `skills` folder in each `.claude-*`, `.codex-*`, or `.agents-*` profile under your home directory, and under existing directories named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME` |
 | Custom folders | Choose “Add folder” to browse, or “Paste path” to paste an absolute path or one starting with `~/`. |
 

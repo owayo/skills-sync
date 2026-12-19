@@ -81,7 +81,7 @@ Windows ではスタートメニューから起動します。「インストー
 
 | 種類 | フォルダ |
 | --- | --- |
-| 初期選択 | [Claude Code](https://code.claude.com/docs/en/skills) の `~/.claude/skills`、[Codex](https://developers.openai.com/codex/skills/) の `~/.agents/skills`、既存の `~/.codex/skills` |
+| 初期選択 | [Claude Code](https://code.claude.com/docs/en/skills) の `~/.claude/skills`。[Codex](https://developers.openai.com/codex/skills/) は `~/.agents/skills` と `~/.codex/skills` のうち、存在するフォルダを選択します。 |
 | 追加候補 | ホーム直下の `.claude-*`、`.codex-*`、`.agents-*` の各プロファイルと、`CLAUDE_CONFIG_DIR` や `CODEX_HOME` が指す既存フォルダの下にある `skills` |
 | 任意の場所 | 「フォルダを追加」で選択するか、「パスを貼り付け」で絶対パスまたは `~/` から始まるパスを指定 |
 
