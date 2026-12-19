@@ -197,7 +197,7 @@ jobs:
           fail_on_unmatched_files: true
           files: release/*
           body: |
-            更新前にトレイから Skills Sync を終了してください。
+            更新時はインストーラーが起動中の Skills Sync を終了します。インストール後に開く場合は、macOS は「インストールの種類」、Windows は完了画面で起動を選んでください。
 
             **macOS** では `skills-sync-macos-universal.pkg` を使います。Apple Silicon と Intel に対応しています。パッケージは未署名で、Apple の公証も受けていません。macOS が開く操作を制限する場合があります。[Apple の案内](https://support.apple.com/ja-jp/102445)を確認してください。
 

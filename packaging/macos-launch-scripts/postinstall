@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+[ "$3" = / ] || exit 0
+user=$(/usr/bin/stat -f '%Su' /dev/console)
+case "$user" in root|loginwindow|_mbsetupuser) exit 0 ;; esac
+uid=$(/usr/bin/id -u "$user")
+exec /bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "#$uid" -- /usr/bin/open '/Applications/Skills Sync.app'

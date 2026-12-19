@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Skills Sync</title>
+    <options customize="always" require-scripts="false"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="app"/>
+        <line choice="launch"/>
+    </choices-outline>
+    <choice id="app" title="Skills Sync" start_selected="true" enabled="false">
+        <pkg-ref id="dev.skills-sync.desktop.pkg"/>
+    </choice>
+    <choice id="launch" title="launch_title" start_selected="false">
+        <pkg-ref id="dev.skills-sync.desktop.launch"/>
+    </choice>
+    <pkg-ref id="dev.skills-sync.desktop.pkg">app.pkg</pkg-ref>
+    <pkg-ref id="dev.skills-sync.desktop.launch">launch.pkg</pkg-ref>
+</installer-gui-script>

@@ -46,12 +46,14 @@ Skills Sync は Rust と GPUI で作られています。参加キーで PC を�
 
 ## インストール
 
-[GitHub Releases](https://github.com/owayo/skills-sync/releases) で OS に合ったインストーラーを選んでください。更新時は、先にメニューバーまたは通知領域から「Skills Sync を終了」を選びます。
+[GitHub Releases](https://github.com/owayo/skills-sync/releases) で OS に合ったインストーラーを選んでください。更新時は、インストーラーがインストール先の Skills Sync を終了してから入れ替えます。応答しない場合は強制終了します。
 
 | OS | インストーラー | インストール先 |
 | --- | --- | --- |
 | macOS（Apple Silicon・Intel 共通） | `skills-sync-macos-universal.pkg` | `/Applications/Skills Sync.app` |
 | Windows x64 | `skills-sync-windows-x64-setup.exe` | `%LOCALAPPDATA%\Programs\Skills Sync` |
+
+インストール後すぐに開くには、macOS では「インストールの種類」で「インストール後に Skills Sync を起動」を選び、Windows では完了画面の起動チェックをオンにして終了します。起動中のバージョンはウィンドウのタイトルバーで確認できます。
 
 どちらのインストーラーも未署名です。ファイルの SHA-256 は同じリリースの `SHA256SUMS` と照合できます。Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
 

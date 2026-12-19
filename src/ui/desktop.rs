@@ -239,7 +239,7 @@ fn open_window(screen: &Entity<Screen>, cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(840.), px(580.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Skills Sync".into()),
+                title: Some(super::APP_TITLE.into()),
                 ..Default::default()
             }),
             ..Default::default()

@@ -8,12 +8,40 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.skills-syn
 if ($env:GITHUB_ACTIONS -ne 'true' -or (Test-Path $root) -or (Test-Path $link) -or (Test-Path $key)) {
     throw 'Expected a clean Actions runner'
 }
-foreach ($pass in 1..2) {
-    $run = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
-    if ($run.ExitCode -ne 0) { throw "Installation failed on pass $pass" }
-    if ((Get-FileHash $Binary).Hash -ne (Get-FileHash $app).Hash) { throw 'Wrong binary' }
-    if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Wrong version' }
-    if (-not (Test-Path $link)) { throw 'Missing Start menu shortcut' }
+$previousHome = $env:SKILLS_SYNC_HOME
+$testHome = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
+$worker = $null
+try {
+    $env:SKILLS_SYNC_HOME = $testHome
+    $data = New-Item -ItemType Directory -Path "$testHome/.skills-sync" -Force
+    @{
+        enabled = $true
+        key = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+        folders = @( (Join-Path $testHome 'skills') )
+    } | ConvertTo-Json | Set-Content "$data/settings.json" -Encoding utf8NoBOM
+    foreach ($pass in 1..2) {
+        $run = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+        if ($run.ExitCode -ne 0) { throw "Installation failed on pass $pass" }
+        if ((Get-FileHash $Binary).Hash -ne (Get-FileHash $app).Hash) { throw 'Wrong binary' }
+        if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Wrong version' }
+        if (-not (Test-Path $link)) { throw 'Missing Start menu shortcut' }
+        if (Get-Process -Name 'skills-sync' -ErrorAction SilentlyContinue | Where-Object Path -eq $app) {
+            throw 'Silent installation must leave the app stopped'
+        }
+        if ($pass -eq 1) {
+            $worker = Start-Process -FilePath $app -ArgumentList '--headless' -PassThru
+            $marker = Join-Path $data 'headless.running'
+            for ($i = 0; $i -lt 100 -and -not (Test-Path $marker) -and -not $worker.HasExited; $i++) {
+                Start-Sleep -Milliseconds 100
+            }
+            if ($worker.HasExited -or -not (Test-Path $marker)) { throw 'Worker did not start' }
+        }
+    }
+    if (-not $worker.HasExited -or $worker.ExitCode -ne 0) { throw 'Worker did not shut down cleanly' }
+} finally {
+    if ($worker -and -not $worker.HasExited) { $worker.Kill(); $worker.WaitForExit() }
+    $env:SKILLS_SYNC_HOME = $previousHome
+    Remove-Item -LiteralPath $testHome -Recurse -Force
 }
 # A negative ID selects the same icon resource that GPUI loads, regardless of its index.
 Add-Type -AssemblyName System.Drawing.Common

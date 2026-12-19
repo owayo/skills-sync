@@ -20,6 +20,7 @@ mod management;
 mod search;
 pub use desktop::launch;
 
+const APP_TITLE: &str = concat!("Skills Sync v", env!("CARGO_PKG_VERSION"));
 const ROWS: usize = 40;
 const NAVY: u32 = 0x162440;
 const INK: u32 = 0x192b47;

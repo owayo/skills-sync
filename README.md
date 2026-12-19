@@ -46,12 +46,14 @@ The shared key authenticates the group. Skills Sync has no relay server or NAT t
 
 ## Installation
 
-Choose the installer for your system from [GitHub Releases](https://github.com/owayo/skills-sync/releases). Before updating, choose “Quit Skills Sync” from the menu bar or notification area.
+Choose the installer for your system from [GitHub Releases](https://github.com/owayo/skills-sync/releases). During an update, the installer closes the copy of Skills Sync at the installation path before replacing it. It force-quits the app if it stops responding.
 
 | Platform | Installer | Destination |
 | --- | --- | --- |
 | macOS (Apple Silicon and Intel) | `skills-sync-macos-universal.pkg` | `/Applications/Skills Sync.app` |
 | Windows x64 | `skills-sync-windows-x64-setup.exe` | `%LOCALAPPDATA%\Programs\Skills Sync` |
+
+To open the app after installation, select “Open Skills Sync after installation” on the Installation Type screen on macOS, or leave the launch checkbox selected on the Windows finish screen. The window title bar shows the running version.
 
 Both installers are unsigned. You can compare the file's SHA-256 digest with `SHA256SUMS` in the same release. Apple has not notarized the macOS package. If macOS blocks it, see [Apple's guidance](https://support.apple.com/en-us/102445).
 

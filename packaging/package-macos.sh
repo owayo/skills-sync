@@ -23,12 +23,28 @@ pkgbuild --analyze --root "$stage/root" "$components"
 plutil -replace 0.BundleIsRelocatable -bool false "$components"
 plutil -replace 0.BundleIsVersionChecked -bool true "$components"
 plutil -replace 0.BundleOverwriteAction -string upgrade "$components"
+mkdir -p "$stage/packages" "$stage/app-scripts" "$stage/resources"
+install -m 755 packaging/macos-app-scripts/preinstall "$stage/app-scripts/"
+clang -Os -Wall -Wextra -Werror -arch arm64 -arch x86_64 -framework AppKit \
+    packaging/stop-macos.m -o "$stage/app-scripts/stop-app"
 pkgbuild --root "$stage/root" --component-plist "$components" \
     --identifier dev.skills-sync.desktop.pkg --version "$version" \
-    --install-location /Applications --ownership recommended "$output"
+    --install-location /Applications --ownership recommended --scripts "$stage/app-scripts" \
+    "$stage/packages/app.pkg"
+pkgbuild --nopayload --identifier dev.skills-sync.desktop.launch --version "$version" \
+    --scripts packaging/macos-launch-scripts "$stage/packages/launch.pkg"
+for language in en ja; do
+    mkdir "$stage/resources/$language.lproj"
+    cp "packaging/$language.lproj/Localizable.strings" "$stage/resources/$language.lproj/"
+done
+productbuild --distribution packaging/Distribution.xml --package-path "$stage/packages" \
+    --resources "$stage/resources" "$output"
 
 pkgutil --expand-full "$output" "$stage/check"
-installed="$stage/check/Payload/Skills Sync.app"
+installed="$stage/check/app.pkg/Payload/Skills Sync.app"
+test -x "$stage/check/app.pkg/Scripts/preinstall"
+test -x "$stage/check/app.pkg/Scripts/stop-app"
+test -x "$stage/check/launch.pkg/Scripts/postinstall"
 codesign --verify --strict --all-architectures "$installed"
 for arch in arm64 x86_64; do
     lipo "$installed/Contents/MacOS/skills-sync" -verify_arch "$arch"

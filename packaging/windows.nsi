@@ -71,6 +71,17 @@ FunctionEnd
 !macroend
 
 Section "Install"
+  IfFileExists "$INSTDIR\skills-sync.exe" 0 stopped
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\stop-windows.ps1 "stop-windows.ps1"
+  stop:
+    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\stop-windows.ps1" -Executable "$INSTDIR\skills-sync.exe"'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseApp)" /SD IDCANCEL IDRETRY stop
+      Abort
+    ${EndIf}
+  stopped:
   !insertmacro CheckClosed
   SetOutPath "$INSTDIR"
   File /oname=skills-sync.exe "${BINARY}"

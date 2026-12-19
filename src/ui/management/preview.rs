@@ -122,7 +122,7 @@ impl Preview {
             .iter()
             .position(|l| l.modified == latest)
             .unwrap_or(0);
-        let title = format!("{} — SKILL.md", skill.name);
+        let title = format!("{} — SKILL.md — {}", skill.name, crate::ui::APP_TITLE);
         let build = |window: &mut Window, cx: &mut Context<Self>| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
