@@ -37,7 +37,8 @@ for language in en ja; do
     mkdir "$stage/resources/$language.lproj"
     cp "packaging/$language.lproj/Localizable.strings" "$stage/resources/$language.lproj/"
 done
-productbuild --distribution packaging/Distribution.xml --package-path "$stage/packages" \
+sed "s/@VERSION@/$version/g" packaging/Distribution.xml > "$stage/Distribution.xml"
+productbuild --distribution "$stage/Distribution.xml" --package-path "$stage/packages" \
     --resources "$stage/resources" "$output"
 
 pkgutil --expand-full "$output" "$stage/check"

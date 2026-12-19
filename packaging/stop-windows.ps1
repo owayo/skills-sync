@@ -11,13 +11,13 @@ try {
     if ($copies.Count -eq $running.Count) {
         $stop = Start-Process -FilePath $Executable -ArgumentList '--stop' -PassThru
         if ($stop.WaitForExit(5000)) {
-            if ($stop.ExitCode -eq 0) { $gracePeriod = 10000 }
+            $gracePeriod = 10000
         } else {
             $running += $stop
         }
     }
     foreach ($process in $running) {
-        if ($process.WaitForExit($gracePeriod)) { continue }
+        if ($process.HasExited -or $process.WaitForExit($gracePeriod)) { continue }
         try { $process.Kill() }
         catch { if (-not $process.HasExited) { throw } }
         if (-not $process.WaitForExit(5000)) {

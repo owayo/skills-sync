@@ -12,6 +12,7 @@
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Name "${APP}"
+Caption "${APP} v${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
 RequestExecutionLevel user
@@ -56,7 +57,7 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-!macro CheckClosed
+!macro CheckClosed mode
   check:
     IfFileExists "$INSTDIR\skills-sync.exe" 0 done
     ClearErrors
@@ -65,24 +66,25 @@ FunctionEnd
     FileClose $0
     Goto done
   locked:
+    !if "${mode}" == "install"
+      InitPluginsDir
+      File /oname=$PLUGINSDIR\stop-windows.ps1 "stop-windows.ps1"
+      nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\stop-windows.ps1" -Executable "$INSTDIR\skills-sync.exe"'
+      Pop $0
+      ClearErrors
+      FileOpen $0 "$INSTDIR\skills-sync.exe" a
+      IfErrors retry
+      FileClose $0
+      Goto done
+    retry:
+    !endif
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseApp)" /SD IDCANCEL IDRETRY check
     Abort
   done:
 !macroend
 
 Section "Install"
-  IfFileExists "$INSTDIR\skills-sync.exe" 0 stopped
-  InitPluginsDir
-  File /oname=$PLUGINSDIR\stop-windows.ps1 "stop-windows.ps1"
-  stop:
-    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\stop-windows.ps1" -Executable "$INSTDIR\skills-sync.exe"'
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseApp)" /SD IDCANCEL IDRETRY stop
-      Abort
-    ${EndIf}
-  stopped:
-  !insertmacro CheckClosed
+  !insertmacro CheckClosed install
   SetOutPath "$INSTDIR"
   File /oname=skills-sync.exe "${BINARY}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -98,7 +100,7 @@ SectionEnd
 
 Section "Uninstall"
   SetRegView 64
-  !insertmacro CheckClosed
+  !insertmacro CheckClosed uninstall
   ClearErrors
   Delete "$INSTDIR\skills-sync.exe"
   IfErrors 0 +2

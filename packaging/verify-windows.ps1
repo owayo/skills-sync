@@ -11,6 +11,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or (Test-Path $root) -or (Test-Path $link) -
 $previousHome = $env:SKILLS_SYNC_HOME
 $testHome = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
 $worker = $null
+$other = $null
 try {
     $env:SKILLS_SYNC_HOME = $testHome
     $data = New-Item -ItemType Directory -Path "$testHome/.skills-sync" -Force
@@ -38,7 +39,20 @@ try {
         }
     }
     if (-not $worker.HasExited -or $worker.ExitCode -ne 0) { throw 'Worker did not shut down cleanly' }
+
+    # 終了要求を扱わない旧版を模擬し、別の場所の同名プロセスが残ることを確かめる。
+    $otherApp = Join-Path $testHome 'skills-sync.exe'
+    Copy-Item "$env:SystemRoot/System32/ping.exe" $app -Force
+    Copy-Item $app $otherApp
+    $worker = Start-Process $app -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+    $other = Start-Process $otherApp -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+    $run = Start-Process $Setup -ArgumentList '/S' -Wait -PassThru
+    if ($run.ExitCode -ne 0 -or -not $worker.HasExited -or $other.HasExited) {
+        throw 'Update failed to stop only the installed copy'
+    }
+    if ((Get-FileHash $Binary).Hash -ne (Get-FileHash $app).Hash) { throw 'Update did not replace the binary' }
 } finally {
+    if ($other -and -not $other.HasExited) { $other.Kill(); $other.WaitForExit() }
     if ($worker -and -not $worker.HasExited) { $worker.Kill(); $worker.WaitForExit() }
     $env:SKILLS_SYNC_HOME = $previousHome
     Remove-Item -LiteralPath $testHome -Recurse -Force

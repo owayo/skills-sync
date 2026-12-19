@@ -4,4 +4,6 @@ set -eu
 user=$(/usr/bin/stat -f '%Su' /dev/console)
 case "$user" in root|loginwindow|_mbsetupuser) exit 0 ;; esac
 uid=$(/usr/bin/id -u "$user")
-exec /bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "#$uid" -- /usr/bin/open '/Applications/Skills Sync.app'
+if ! /bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "#$uid" -- /usr/bin/open '/Applications/Skills Sync.app'; then
+    echo 'Skills Sync was installed, but could not be opened in the login session.' >&2
+fi
