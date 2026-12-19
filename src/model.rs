@@ -14,7 +14,11 @@ pub type Catalog = BTreeMap<String, Version>;
 type Clock = BTreeMap<String, u64>;
 
 pub fn skill_key(name: &str) -> String {
-    name.to_lowercase().nfc().collect()
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_lowercase().nfc().collect()
+    }
 }
 
 pub mod exclusions;

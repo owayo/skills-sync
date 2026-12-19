@@ -1010,6 +1010,28 @@ fn keyword_rules() -> model::Exclusions {
 }
 
 #[test]
+#[ignore = "本文検索のベンチマーク"]
+fn benchmark_body_search() {
+    use std::time::Instant;
+
+    let rules = keyword_rules();
+    for (label, line) in [
+        ("ascii", "# Review\nRead the SKILL.md before editing.\n"),
+        ("mixed", "# Review\n編集前に SKILL.md を確認します。\n"),
+        ("japanese", "編集する前に手順を確認してください。\n"),
+    ] {
+        let document = line.repeat(4 * 1024 * 1024 / line.len());
+        let search = || assert_eq!(rules.body_match(document.as_bytes()).unwrap(), None);
+        search();
+        for _ in 0..7 {
+            let start = Instant::now();
+            search();
+            println!("{label} {} µs", start.elapsed().as_micros());
+        }
+    }
+}
+
+#[test]
 fn keyword_settings_round_trip() {
     use model::exclusions::Target;
     let mut settings: runtime::Settings = serde_json::from_str(
