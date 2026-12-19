@@ -172,7 +172,7 @@ Syncing continues when you close the window. Use the three-layer icon in the mac
 | Pause symbol | Syncing is paused. |
 | Exclamation mark | An error occurred or a deletion needs approval. |
 
-The tray menu lets you reopen the window with “Open Skills Sync” or exit the app with “Quit Skills Sync”. On macOS, you can also press ⌘Q while the window is open.
+Choose “Open Skills Sync” to reopen the window. Once you’ve set up a sync group, choose “Open sync history” to go directly to History, even while syncing is paused. Choose “Quit Skills Sync” to exit. On macOS, you can also press ⌘Q while the window is open.
 
 ### Run without the tray
 

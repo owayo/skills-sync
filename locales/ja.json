@@ -308,6 +308,7 @@
   "time.minutes": "%{count} 分前",
   "time.now": "たった今",
   "time.seconds": "%{count} 秒前",
+  "tray.history": "同期履歴を開く",
   "tray.open": "Skills Sync を開く",
   "tray.pause": "同期を一時停止",
   "tray.quit": "Skills Sync を終了",

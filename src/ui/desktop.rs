@@ -129,20 +129,25 @@ pub fn launch(init: Result<Session>, login: bool) {
                         }
                     }
                     while let Some(action) = tray::next_action() {
-                        match action {
-                            tray::Action::Open => open = true,
-                            tray::Action::Quit => quit = true,
-                            tray::Action::Toggle | tray::Action::Scan => {
-                                let action = match action {
-                                    tray::Action::Toggle => Action::Toggle,
-                                    _ => Action::Scan,
-                                };
-                                app.failure =
-                                    app.handle(action, None, cx).err().map(|e| format!("{e:#}"));
-                                open |= app.failure.is_some();
-                                cx.notify();
+                        let action = match action {
+                            tray::Action::Open => {
+                                open = true;
+                                continue;
                             }
-                        }
+                            tray::Action::History => {
+                                open = true;
+                                Action::Page(Page::History)
+                            }
+                            tray::Action::Quit => {
+                                quit = true;
+                                continue;
+                            }
+                            tray::Action::Toggle => Action::Toggle,
+                            tray::Action::Scan => Action::Scan,
+                        };
+                        app.failure = app.handle(action, None, cx).err().map(|e| format!("{e:#}"));
+                        open |= app.failure.is_some();
+                        cx.notify();
                     }
                     app.tick(&mut pulse, cx);
                     let status = Status::current(&app.settings, &app.report, app.busy);

@@ -83,6 +83,7 @@ impl Pulse {
 
 pub enum Action {
     Open,
+    History,
     Toggle,
     Scan,
     Quit,
@@ -93,6 +94,7 @@ pub fn next_action() -> Option<Action> {
         .try_iter()
         .find_map(|event| match event.id.as_ref() {
             "open" => Some(Action::Open),
+            "history" => Some(Action::History),
             "toggle" => Some(Action::Toggle),
             "scan" => Some(Action::Scan),
             "quit" => Some(Action::Quit),
@@ -104,6 +106,7 @@ pub struct Tray {
     icon: TrayIcon,
     title: MenuItem,
     open: MenuItem,
+    history: MenuItem,
     quit: MenuItem,
     language: Option<Language>,
     toggle: MenuItem,
@@ -121,11 +124,13 @@ impl Tray {
         let toggle = MenuItem::with_id("toggle", t!("tray.pause"), false, None);
         let scan = MenuItem::with_id("scan", t!("tray.scan"), false, None);
         let open = MenuItem::with_id("open", t!("tray.open"), true, None);
+        let history = MenuItem::with_id("history", t!("tray.history"), false, None);
         let quit = MenuItem::with_id("quit", t!("tray.quit"), true, None);
         let menu = Menu::with_items(&[
             &title,
             &PredefinedMenuItem::separator(),
             &open,
+            &history,
             &toggle,
             &scan,
             &PredefinedMenuItem::separator(),
@@ -146,6 +151,7 @@ impl Tray {
             icon: builder.build()?,
             title,
             open,
+            history,
             quit,
             language: None,
             toggle,
@@ -162,12 +168,14 @@ impl Tray {
         if self.status != Some(status) || self.language != Some(language) {
             if self.language != Some(language) {
                 self.open.set_text(t!("tray.open"));
+                self.history.set_text(t!("tray.history"));
                 self.quit.set_text(t!("tray.quit"));
                 self.scan.set_text(t!("tray.scan"));
             }
             let text = format!("Skills Sync  ·  {}", status.label());
             self.icon.set_tooltip(Some(&text))?;
             self.title.set_text(&text);
+            self.history.set_enabled(status != Status::Setup);
             self.toggle.set_enabled(status != Status::Setup);
             self.toggle.set_text(if status == Status::Paused {
                 t!("tray.resume")

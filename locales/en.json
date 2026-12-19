@@ -308,6 +308,7 @@
   "time.minutes": "%{count} min ago",
   "time.now": "Just now",
   "time.seconds": "%{count} sec ago",
+  "tray.history": "Open sync history",
   "tray.open": "Open Skills Sync",
   "tray.pause": "Pause sync",
   "tray.quit": "Quit Skills Sync",
