@@ -65,6 +65,8 @@ In Settings, set Language to Auto, 日本語, or English. Auto uses the first su
 
 The first sync merges the selected folders. **After that, edits and deletions travel in both directions.** [Exclude any skills you want to keep local](#exclude-skills) on each computer before starting.
 
+If several computers already have a skill with the same name, see [How same-name skills sync](#how-same-name-skills-sync).
+
 1. On the first computer, select Sync folders → Add or edit to choose your folders. To share `~/Tools/skills/review/SKILL.md`, select `~/Tools/skills`.
 2. Select “Create a new group”. Note the group number and select “Start syncing”.
 3. Under Sync status, select “Copy join key”. Transfer it to the second computer through a trusted channel.
@@ -139,11 +141,24 @@ Check the count on the confirmation button, such as “Delete 2 skills”. Selec
 
 Deletions of synced skills reach other computers. If syncing is paused, the changes propagate when you resume. Deleting an excluded skill keeps the local exclusion rule and leaves copies on other computers intact.
 
+### How same-name skills sync
+
+If computers A and B both have a skill named `review`, Skills Sync picks a version **for each relative file path**. The resulting skill can contain files edited on both computers.
+
+| Situation | What both computers get |
+| --- | --- |
+| Both start with identical contents in `review/SKILL.md` | One copy of the same file in each location. |
+| On first sync, only A has `review/guide.md` and only B has `review/checklist.md` | Both files. Each computer receives the file it was missing. |
+| The two copies of `review/SKILL.md` differ on first sync, or both computers independently edit it after syncing | The version chosen by the conflict rule below. Even edits on different lines compete as whole-file versions. |
+| Only A edits a synced file, or B edits it after receiving A’s change | A’s version in the first case, B’s subsequent version in the second. |
+| A edits `review/SKILL.md` and B edits `review/guide.md` | Both edits, since the paths differ. |
+| A deletes a previously synced file | If B left it untouched, the deletion propagates. If B independently edited that file before receiving the deletion, both computers keep the edited version. |
+
+**Conflict rule.** When two independent versions have different contents, Skills Sync compares their hexadecimal BLAKE3 content hashes and picks the lexicographically greater one. The group creator, connection order, and file modification times have no priority. The other version is available in History.
+
 ### Restore a conflicting edit
 
-Skills Sync compares versions and contents file by file. If two computers edit the same file, it uses the contents to choose a common version and saves the other in History. With syncing enabled, select “Restore” to apply a saved version across the group.
-
-An edit takes precedence over a conflicting deletion. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
+To use a different version, choose the file version in History and select **Restore** while syncing is enabled. That version propagates across the group as a new change. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
 
 ### Use the tray icon
 
@@ -195,7 +210,7 @@ Turn the switch off to stop launching at login. If you move the app, start it fr
 
 ### Files and limits
 
-Each sync folder contains skills in the form `<skill-name>/SKILL.md` and their supporting files. The following items stay local.
+Each sync folder contains skills in the form `<skill-name>/SKILL.md` and their supporting files. A nested file such as `<skill-name>/examples/SKILL.md` counts toward its parent skill’s file total. The following items stay local.
 
 | Excluded items | Names or conditions |
 | --- | --- |
@@ -255,6 +270,7 @@ cargo fmt --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo test --release --locked stream_large_file -- --ignored
+cargo test --release --locked benchmark_body_search -- --ignored --nocapture
 ```
 
 ## License

@@ -171,6 +171,37 @@ fn concurrent_edits_converge_preserving_both_versions() {
 }
 
 #[test]
+fn same_name_skills_merge_by_path_on_first_sync_and_after_deletion() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "version A");
+    b.write(0, MARKER, "version B");
+    a.write(0, "review/guide.md", "guide");
+    b.write(0, "review/checklist.md", "list");
+    a.scan();
+    b.scan();
+    sync(&mut a, &mut b);
+
+    let expected = [b"version A", b"version B"]
+        .into_iter()
+        .max_by_key(|text| blake3::hash(*text).to_hex())
+        .unwrap();
+    for pc in [&a, &b] {
+        pc.check(MARKER, expected);
+        pc.check("review/guide.md", b"guide");
+        pc.check("review/checklist.md", b"list");
+    }
+
+    fs::remove_file(a.roots[0].join("review/guide.md")).unwrap();
+    b.write(0, "review/guide.md", "edited offline");
+    a.scan();
+    b.scan();
+    sync(&mut a, &mut b);
+    for pc in [&a, &b] {
+        pc.check("review/guide.md", b"edited offline");
+    }
+}
+
+#[test]
 fn local_mirrors_have_independent_histories() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "first");
