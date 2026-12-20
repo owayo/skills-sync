@@ -41,6 +41,11 @@ pub struct Version {
     // Optional hint only. Never request or serve historical objects over the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    // Source filesystem time, for review only. It never orders revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -68,6 +73,8 @@ pub enum Source {
 pub struct SkillCopy {
     pub source: Source,
     pub files: Tree,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modified: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -76,14 +83,31 @@ pub struct SkillConflict {
     pub name: String,
     pub copies: Vec<SkillCopy>,
     pub selected: Option<usize>,
+    // Private until a user has selected a copy. Includes tombstones and
+    // clocks for files present on just one side of the conflict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Catalog>,
 }
 
 impl SkillConflict {
-    pub fn add(&mut self, source: Source, files: Tree) {
+    pub fn add(&mut self, source: Source, files: Tree, modified: BTreeMap<String, u64>) {
         if !self.copies.iter().any(|copy| copy.files == files) {
-            self.copies.push(SkillCopy { source, files });
+            self.copies.push(SkillCopy {
+                source,
+                files,
+                modified,
+            });
         }
     }
+}
+
+pub fn skill_times(catalog: &Catalog, name: &str) -> BTreeMap<String, u64> {
+    let prefix = format!("{name}/");
+    catalog
+        .range(prefix.clone()..)
+        .take_while(|(p, _)| p.starts_with(&prefix))
+        .filter_map(|(p, v)| Some((p.clone(), v.modified?)))
+        .collect()
 }
 
 pub fn skill_files(catalog: &Catalog, name: &str) -> Tree {
@@ -221,6 +245,8 @@ impl Version {
             clock: parent.map(|p| p.clock.clone()).unwrap_or_default(),
             value,
             base,
+            modified: None,
+            chosen: false,
         };
         version.advance(actor.to_owned())?;
         Ok(version)
@@ -234,6 +260,17 @@ impl Version {
         Ok(())
     }
 
+    pub fn supersedes(&self, old: &Self) -> bool {
+        self.clock != old.clock && covers(&self.clock, &old.clock)
+    }
+
+    pub fn join_clock(&mut self, other: &Self) {
+        for (id, tick) in &other.clock {
+            let entry = self.clock.entry(id.clone()).or_default();
+            *entry = (*entry).max(*tick);
+        }
+    }
+
     // Return true only when a clean text merge replaced the whole-file choice.
     fn resolve_concurrent(&mut self, other: &Self, combined: Option<Blob>) -> Result<bool> {
         let actor = if combined.is_some() {
@@ -241,11 +278,18 @@ impl Version {
         } else {
             None
         };
-        for (id, tick) in &other.clock {
-            let entry = self.clock.entry(id.clone()).or_default();
-            *entry = (*entry).max(*tick);
-        }
+        // A newly imported file has a single first observation. Prefer a
+        // revision with history on both peers, even if only one has the old
+        // object in its backups. Decide before joining the clocks.
+        let initial = |v: &Self| v.clock.len() == 1 && v.clock.values().next() == Some(&1);
+        let prefer_other = match (&self.value, &other.value) {
+            (Some(_), Some(_)) if initial(self) != initial(other) => initial(self),
+            _ => other.value > self.value,
+        };
+        self.join_clock(other);
+        self.chosen = false;
         if self.value == other.value {
+            self.modified = self.modified.max(other.modified);
             if self.base != other.base {
                 self.base = None;
             }
@@ -257,11 +301,17 @@ impl Version {
             && (self.clock.len() < MAX_ACTORS || self.clock.contains_key(&actor))
         {
             self.advance(actor)?;
+            if combined == other.value {
+                self.modified = other.modified;
+            } else if combined != self.value {
+                self.modified = None;
+            }
             self.value = combined;
             return Ok(true);
         }
         self.base = None;
-        if other.value > self.value {
+        if prefer_other {
+            self.modified = other.modified;
             self.value = other.value.clone();
         }
         Ok(false)
@@ -269,6 +319,13 @@ impl Version {
 }
 
 impl Ledger {
+    pub fn pending(&self) -> impl Iterator<Item = &SkillConflict> {
+        self.history
+            .iter()
+            .filter_map(|entry| entry.skill.as_deref())
+            .filter(|event| event.pending.is_some())
+    }
+
     fn merge_text(
         &self,
         path: &str,
@@ -322,15 +379,30 @@ impl Ledger {
             } else if covers(&old.clock, &incoming.clock) {
                 // A client without the optional base field must also reach an
                 // identical catalog digest. Never invent a missing ancestry.
-                if old.clock == incoming.clock && old.base.is_some() && old.base != incoming.base {
-                    Arc::make_mut(&mut self.catalog).get_mut(path).unwrap().base = None;
+                if old.clock == incoming.clock {
+                    let clear_base = old.base.is_some() && old.base != incoming.base;
+                    let chosen = old.chosen && incoming.chosen;
+                    let modified = old.modified.min(incoming.modified);
+                    if clear_base || old.modified != modified || old.chosen != chosen {
+                        let version = Arc::make_mut(&mut self.catalog).get_mut(path).unwrap();
+                        if clear_base {
+                            version.base = None;
+                        }
+                        version.chosen = chosen;
+                        version.modified = modified;
+                    }
                 }
                 return Ok(());
             }
             let concurrent = divergent || !covers(&incoming.clock, &old.clock);
             let new_value = incoming.value.clone();
+            let same = text::equivalent(objects, old.value.as_ref(), new_value.as_ref());
             let merged = if concurrent {
-                let combined = self.merge_text(path, old, &incoming, objects, excluded)?;
+                let combined = if same {
+                    None
+                } else {
+                    self.merge_text(path, old, &incoming, objects, excluded)?
+                };
                 incoming.resolve_concurrent(old, combined)?
             } else {
                 false
@@ -340,7 +412,7 @@ impl Ledger {
                 // stale copy of either join cannot reopen the conflict.
                 incoming.advance(blake3::hash(b"repair-join-v1").to_hex().to_string())?;
             }
-            if old.value != new_value {
+            if !same {
                 for blob in [&old.value, &new_value].into_iter().flatten() {
                     // A concurrent deletion is also a choice, even if the
                     // surviving file won the automatic comparison.

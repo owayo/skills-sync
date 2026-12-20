@@ -139,6 +139,8 @@ pub struct Settings {
     pub excluded_skills: Exclusions,
     #[serde(default)]
     pub hide_excluded_skills: bool,
+    #[serde(default)]
+    pub confirm_conflicts: bool,
 }
 
 fn start_by_default() -> bool {
@@ -157,6 +159,7 @@ impl Default for Settings {
             folders: Vec::new(),
             excluded_skills: Exclusions::default(),
             hide_excluded_skills: false,
+            confirm_conflicts: false,
         }
     }
 }
@@ -219,6 +222,7 @@ pub struct Report {
     pub network_error: Option<NetworkIssue>,
     pub pending_delete: Option<(String, usize)>,
     pub pending_restore: bool,
+    pub awaiting_choice: bool,
 }
 
 impl Report {
@@ -238,6 +242,7 @@ impl Report {
         self.checked = now();
         self.skipped = engine.skipped;
         self.history = engine.ledger.history.clone();
+        self.awaiting_choice = engine.ledger.pending().next().is_some();
         if !Arc::ptr_eq(&self.catalog, &engine.ledger.catalog) {
             self.catalog = engine.ledger.catalog.clone();
             self.skills = Arc::new(engine.ledger.skill_counts());
@@ -339,7 +344,7 @@ fn publish(
     layout: &Layout,
 ) -> Result<()> {
     if let Some(net) = network {
-        if !Arc::ptr_eq(&net.shared.catalog, &engine.ledger.catalog)
+        if !Arc::ptr_eq(&net.shared.source, &engine.ledger.catalog)
             || net.shared.excluded.body_hits != engine.scanner.excluded.body_hits
         {
             net.publish(Snapshot::from_engine(engine, layout.name.clone())?);
@@ -369,6 +374,7 @@ fn run(
         settings.excluded_skills.clone(),
     )?;
     engine.scanner.activity = activity.clone();
+    engine.confirm_conflicts = settings.confirm_conflicts;
     let mut report = Report {
         folders: engine.roots.len(),
         ..Default::default()
@@ -406,7 +412,7 @@ fn run(
     })
     .ok();
     let mut network: Option<Network> = None;
-    let mut pending: BTreeMap<String, Catalog> = BTreeMap::new();
+    let mut pending: BTreeMap<String, (Catalog, bool)> = BTreeMap::new();
     let mut due = Instant::now();
     let mut stable = due;
     let mut full = due + Duration::from_secs(300);
@@ -457,7 +463,7 @@ fn run(
                     if let Some(catalog) = update.remote
                         && (pending.len() < 4 || pending.contains_key(&id))
                     {
-                        pending.insert(id, catalog);
+                        pending.insert(id, (catalog, update.hello.confirm_conflicts));
                         due = Instant::now();
                     }
                 }
@@ -474,12 +480,12 @@ fn run(
             full = Instant::now() + Duration::from_secs(300);
         }
         let result = engine.reconcile_sources(
-            pending.iter().map(|(id, catalog)| {
+            pending.iter().map(|(id, (catalog, confirm))| {
                 let name = report
                     .peers
                     .get(id)
                     .map_or(id.as_str(), |(name, _, _)| name.as_str());
-                (name, catalog)
+                (name, catalog, *confirm)
             }),
             restore.as_ref(),
             approval.take().as_deref(),

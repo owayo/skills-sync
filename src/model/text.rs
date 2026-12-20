@@ -20,6 +20,59 @@ pub fn eligible(path: &str) -> bool {
     })
 }
 
+// Check UTF-8 and the original object while normalizing only CRLF. Keep
+// memory bounded even for a binary object with no newline in its first MiB.
+fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
+    if !valid_hash(&blob.hash) || blob.size > crate::storage::MAX_SIZE {
+        return None;
+    }
+    let mut file = File::open(objects.join(&blob.hash))
+        .ok()?
+        .take(blob.size + 1);
+    let mut original = blake3::Hasher::new();
+    let mut normalized = blake3::Hasher::new();
+    let mut buffer = [0; 32768];
+    let mut carry = 0;
+    loop {
+        let n = file.read(&mut buffer[carry..]).ok()?;
+        original.update(&buffer[carry..carry + n]);
+        let bytes = &buffer[..carry + n];
+        if bytes.contains(&0) {
+            return None;
+        }
+        // A chunk may end in the middle of a character or a CRLF pair.
+        let text = match std::str::from_utf8(bytes) {
+            Ok(text) if n == 0 => text,
+            Ok(text) => text.strip_suffix('\r').unwrap_or(text),
+            Err(e) if n > 0 && e.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+            }
+            Err(_) => return None,
+        };
+        normalized.update(text.replace("\r\n", "\n").as_bytes());
+        if n == 0 {
+            break;
+        }
+        let used = text.len();
+        carry = bytes.len() - used;
+        buffer.copy_within(used..used + carry, 0);
+    }
+    (original.count() == blob.size && original.finalize().to_hex().as_str() == blob.hash)
+        .then(|| normalized.finalize())
+}
+
+pub fn equivalent(objects: &Path, a: Option<&Blob>, b: Option<&Blob>) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    a.executable == b.executable
+        && a.size.max(b.size) <= a.size.min(b.size).saturating_mul(2)
+        && text_digest(objects, a).is_some_and(|hash| text_digest(objects, b) == Some(hash))
+}
+
 pub fn read(objects: &Path, blob: &Blob) -> Option<String> {
     if blob.size > MAX_BYTES || !valid_hash(&blob.hash) {
         return None;
@@ -83,15 +136,25 @@ pub(super) fn combine(
     else {
         return Ok(None);
     };
-    // An Err contains conflict markers. Never install that text as instructions.
-    let Ok(merged) = diffy::merge(&base, &left, &right) else {
+    // An older client may still advertise a line-ending conversion as an edit.
+    let normalized = base.replace("\r\n", "\n");
+    let merged = if left.replace("\r\n", "\n") == normalized {
+        right.clone()
+    } else if right.replace("\r\n", "\n") == normalized {
+        left.clone()
+    } else if let Ok(merged) = diffy::merge(&base, &left, &right) {
+        merged
+    } else {
+        // Never install conflict markers as instructions.
         return Ok(None);
     };
     if merged.len() as u64 > MAX_BYTES || merged.lines().count() > MAX_LINES {
         return Ok(None);
     }
     if let Some(name) = marker_name(path)
-        && (!metadata_preserved(&base, &left, &right, &merged)
+        && ((merged != left
+            && merged != right
+            && !metadata_preserved(&base, &left, &right, &merged))
             || (excluded.checks_body(name) && excluded.body_match(merged.as_bytes())?.is_some()))
     {
         return Ok(None);
