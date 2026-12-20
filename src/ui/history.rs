@@ -25,6 +25,30 @@ struct SkillReview {
     offset: usize,
 }
 
+impl SkillReview {
+    // On the very first scan there may be no published copy to compare to.
+    fn baseline(&self) -> &Tree {
+        if self.event.pending.is_some()
+            && self.current.is_empty()
+            && let Some(copy) = self.event.copies.first()
+        {
+            return &copy.files;
+        }
+        &self.current
+    }
+}
+
+fn source_time(seconds: Option<u64>) -> String {
+    use chrono::{DateTime, Local};
+    use std::time::{Duration, UNIX_EPOCH};
+    let Some(seconds) = seconds.filter(|s| *s <= 253_402_300_799) else {
+        return t!("conflict.unknown").into_owned();
+    };
+    DateTime::<Local>::from(UNIX_EPOCH + Duration::from_secs(seconds))
+        .format(&t!("date.long"))
+        .to_string()
+}
+
 struct Comparison {
     backup: Backup,
     current: Blob,
@@ -86,10 +110,17 @@ impl History {
         layout: &Layout,
         cx: &mut Context<Screen>,
     ) {
-        let Some(current) = report
-            .catalog
-            .get(&backup.path)
-            .and_then(|v| v.value.clone())
+        let Some(current) = self
+            .review
+            .as_ref()
+            .filter(|review| backup.skill.as_ref() == Some(&review.event))
+            .and_then(|review| review.baseline().get(&backup.path).cloned())
+            .or_else(|| {
+                report
+                    .catalog
+                    .get(&backup.path)
+                    .and_then(|v| v.value.clone())
+            })
         else {
             return;
         };
@@ -175,7 +206,9 @@ impl Dashboard {
         cx: &Context<Screen>,
     ) -> Div {
         let review = self.history.review.as_ref().filter(|r| r.event == *event);
-        let status = if event.selected.is_some() {
+        let status = if event.pending.is_some() {
+            t!("conflict.pending")
+        } else if event.selected.is_some() {
             t!("history.resolved")
         } else {
             t!("history.skill")
@@ -215,6 +248,9 @@ impl Dashboard {
         if *review.current != skill_files(&self.report.catalog, &event.name) {
             return panel.child(label(t!("error.skill_changed"), 13., 0x993b26));
         }
+        if event.pending.is_some() && review.current.is_empty() {
+            panel = panel.child(label(t!("conflict.baseline"), 13., MUTED));
+        }
         for (index, copy) in event.copies.iter().enumerate() {
             let (symbol, source) = match &copy.source {
                 Source::Folder(root) => (
@@ -246,12 +282,20 @@ impl Dashboard {
                         .flex_1()
                         .min_w_0()
                         .child(bold(source, 13., INK))
-                        .child(label(files, 12., MUTED)),
+                        .child(label(files, 12., MUTED))
+                        .child(label(
+                            t!(
+                                "conflict.skill_time",
+                                time = source_time(copy.modified.values().copied().max())
+                            ),
+                            12.,
+                            MUTED,
+                        )),
                 );
             if event.selected == Some(index) {
                 line = line.child(badge(t!("history.chosen"), true));
             }
-            if copy.files == *review.current {
+            if event.pending.is_none() && copy.files == *review.current {
                 line = line.child(label(t!("history.current"), 12., MUTED));
             }
             panel = panel.child(clickable(
@@ -283,8 +327,9 @@ impl Dashboard {
         cx: &Context<Screen>,
     ) -> Div {
         const PAGE: usize = 8;
-        let current = &review.current;
-        let target = &review.event.copies[index].files;
+        let current = review.baseline();
+        let copy = &review.event.copies[index];
+        let target = &copy.files;
         let paths: BTreeSet<_> = current
             .keys()
             .chain(target.keys())
@@ -315,10 +360,29 @@ impl Dashboard {
                 (_, None) => (t!("history.remove"), 0x993b26),
                 _ => (t!("history.modify"), INK),
             };
-            let mut line = row()
-                .gap_3()
-                .child(bold(kind, 12., color))
-                .child(label(path.clone(), 13., INK).flex_1().min_w_0());
+            let from = if review.current.is_empty() && review.event.pending.is_some() {
+                review.event.copies[0].modified.get(path).copied()
+            } else {
+                self.report.catalog.get(path).and_then(|v| v.modified)
+            };
+            let to = copy.modified.get(path).copied();
+            let mut detail = stack()
+                .flex_1()
+                .min_w_0()
+                .child(label(path.clone(), 13., INK))
+                .child(label(
+                    t!(
+                        "conflict.file_time",
+                        before = source_time(from),
+                        after = source_time(to)
+                    ),
+                    12.,
+                    MUTED,
+                ));
+            if from.zip(to).is_some_and(|(before, after)| after < before) {
+                detail = detail.child(bold(t!("conflict.older"), 12., 0x993b26));
+            }
+            let mut line = row().gap_3().child(bold(kind, 12., color)).child(detail);
             if let (Some(before), Some(after)) = (current.get(path), target.get(path)) {
                 let comparison = Backup {
                     path: path.clone(),
@@ -378,7 +442,7 @@ impl Dashboard {
                 Action::Restore(Restore::Skill {
                     event: review.event.clone(),
                     index,
-                    expected: current.clone(),
+                    expected: review.current.clone(),
                 }),
                 cx,
             )))
@@ -393,6 +457,11 @@ impl Dashboard {
             .enumerate()
             .rev()
             .filter(|(_, b)| !only || b.conflict);
+        let waiting = |b: &Backup| b.skill.as_ref().is_some_and(|s| s.pending.is_some());
+        let entries = entries
+            .clone()
+            .filter(|(_, b)| waiting(b))
+            .chain(entries.filter(|(_, b)| !waiting(b)));
         let total = entries.clone().count();
         let mut list = card().child(label(t!("history.hint"), 14., MUTED));
         if only || self.report.history.iter().any(|b| b.conflict) {

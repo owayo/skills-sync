@@ -9,7 +9,8 @@ use std::{
 
 use crate::{
     model::{
-        Backup, Catalog, Exclusions, Ledger, Restore, Version, random_key, valid_hash, validate,
+        Backup, Catalog, Exclusions, Ledger, Restore, Version, random_key, text, valid_hash,
+        validate,
     },
     storage::{
         Scanner, check_root, excluded_path, install, management::Removal, remove_excluded,
@@ -26,6 +27,7 @@ pub struct Engine {
     pub ledger: Ledger,
     pub scanner: Scanner,
     pub skipped: usize,
+    pub confirm_conflicts: bool,
     pub pending_delete: Option<(String, usize)>,
 }
 
@@ -175,6 +177,7 @@ impl Engine {
             ledger,
             scanner,
             skipped: 0,
+            confirm_conflicts: false,
             pending_delete: None,
         })
     }
@@ -196,8 +199,16 @@ impl Engine {
             .max(1);
         if next.history.len() > 2048 || keep < next.history.len() {
             let split = next.history.len() - keep.min(1024);
-            archive_backups(&self.data, &next.history[..split])?;
-            next.history = Arc::new(next.history[split..].to_vec());
+            // Unresolved choices are live state, even on a busy device.
+            let (mut pending, archive): (Vec<_>, Vec<_>) = next.history[..split]
+                .iter()
+                .cloned()
+                .partition(|entry| entry.skill.as_ref().is_some_and(|s| s.pending.is_some()));
+            if !archive.is_empty() {
+                archive_backups(&self.data, &archive)?;
+                pending.extend_from_slice(&next.history[split..]);
+                next.history = Arc::new(pending);
+            }
         }
         if self.ledger != next {
             save_json(&self.data.join("ledger.json"), &next)?;
@@ -238,7 +249,7 @@ impl Engine {
         approval: Option<&str>,
     ) -> Result<usize> {
         self.reconcile_sources(
-            remote.into_iter().map(|c| ("", c)),
+            remote.into_iter().map(|c| ("", c, false)),
             restore.cloned().map(Restore::File).as_ref(),
             approval,
         )
@@ -248,7 +259,7 @@ impl Engine {
     // therefore contribute no deletions. No wall-clock time enters resolution.
     pub fn reconcile_sources<'a>(
         &mut self,
-        remote: impl IntoIterator<Item = (&'a str, &'a Catalog)>,
+        remote: impl IntoIterator<Item = (&'a str, &'a Catalog, bool)>,
         restore: Option<&Restore>,
         approval: Option<&str>,
     ) -> Result<usize> {
@@ -274,6 +285,7 @@ impl Engine {
             }
         }
         let mut next = self.ledger.clone();
+        let held: BTreeSet<_> = self.ledger.pending().map(|s| s.name.as_str()).collect();
         let mut scans = Vec::new();
         self.skipped = 0;
         for root in &self.roots {
@@ -296,8 +308,13 @@ impl Engine {
                     !scan.skipped.contains(&skill),
                     msg("error.skill_link").with(name)
                 );
+                if held.contains(name.split('/').next().unwrap()) {
+                    continue;
+                }
                 let synced = parent.and_then(|p| p.value.as_ref());
-                if current == old.get(name) || current == synced {
+                if current == old.get(name)
+                    || self.scanner.matches_target(&self.objects, current, synced)
+                {
                     continue;
                 }
                 // A newly attached folder never observed the catalog version.
@@ -316,8 +333,10 @@ impl Engine {
                     });
                     continue;
                 }
-                let based_on_synced = (old.get(name) == synced).then_some(name.as_str());
-                let edit = Version::edit(parent, &actor, current.cloned(), based_on_synced)?;
+                let based_on_synced =
+                    text::equivalent(&self.objects, old.get(name), synced).then_some(name.as_str());
+                let mut edit = Version::edit(parent, &actor, current.cloned(), based_on_synced)?;
+                edit.modified = scan.modified.get(name).copied();
                 next.merge(name, edit, &self.objects, &self.scanner.excluded)?;
             }
             self.skipped += scan.skipped.len();
@@ -327,20 +346,23 @@ impl Engine {
         self.scanner
             .prune(scans.iter().map(|s| s.files.len()).sum());
         let remote: Vec<_> = remote.into_iter().collect();
-        for &(_, incoming) in &remote {
+        for &(_, incoming, _) in &remote {
             validate(incoming)?;
             for (path, version) in incoming {
-                if !self.scanner.excluded.matches(path) {
+                if !self.scanner.excluded.matches(path)
+                    && !held.contains(path.split('/').next().unwrap())
+                {
                     next.merge(path, version.clone(), &self.objects, &self.scanner.excluded)?;
                 }
             }
         }
+        self.refresh_pending(&mut next, &scans, &remote)?;
         self.group_conflicts(&mut next, &scans, &remote)?;
         if let Some(request) = restore {
             self.restore(&mut next, request)?;
         }
         validate(&next.catalog)?;
-        let removed: Vec<_> = self
+        let mut removed: Vec<_> = self
             .ledger
             .catalog
             .iter()
@@ -348,6 +370,21 @@ impl Engine {
                 (v.value.is_some() && next.catalog[p].value.is_none()).then_some(p)
             })
             .collect();
+        // During a first-sync hold, local files may never have entered
+        // the public catalog. Include them in the bulk-deletion guard.
+        if !held.is_empty() {
+            for scan in &scans {
+                removed.extend(scan.files.keys().filter(|path| {
+                    held.contains(path.split('/').next().unwrap())
+                        && next
+                            .catalog
+                            .get(*path)
+                            .is_some_and(|v| v.value.is_none() && v.chosen)
+                }));
+            }
+            removed.sort_unstable();
+            removed.dedup();
+        }
         let active = self
             .ledger
             .catalog
@@ -367,19 +404,21 @@ impl Engine {
             .then(|| self.scanner.activity.begin());
         self.commit(next)?;
         let mut finished = self.ledger.clone();
+        let waiting: BTreeSet<_> = self.ledger.pending().map(|s| s.name.as_str()).collect();
         let mut changed = 0;
         for (root, scan) in self.roots.iter().zip(scans) {
             let observed = finished.observed.get_mut(root).unwrap();
             for (name, version) in self.ledger.catalog.iter() {
-                if scan
-                    .skipped
-                    .contains(&name.split('/').next().unwrap().to_lowercase())
+                if waiting.contains(name.split('/').next().unwrap())
+                    || scan
+                        .skipped
+                        .contains(&name.split('/').next().unwrap().to_lowercase())
                 {
                     continue;
                 }
                 let current = scan.files.get(name);
                 let target = version.value.as_ref();
-                if current == target {
+                if self.scanner.matches_target(&self.objects, current, target) {
                     continue;
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());

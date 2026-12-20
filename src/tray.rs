@@ -24,6 +24,7 @@ pub enum Status {
     Syncing,
     Paused,
     Approval,
+    Conflict,
     Error,
     NetworkError,
 }
@@ -38,6 +39,8 @@ impl Status {
             Self::Approval
         } else if report.error.is_some() {
             Self::Error
+        } else if report.awaiting_choice {
+            Self::Conflict
         } else if busy {
             Self::Syncing
         } else if report.network_error.is_some() {
@@ -57,6 +60,7 @@ impl Status {
             Self::Syncing => t!("status.syncing"),
             Self::Paused => t!("status.paused"),
             Self::Approval => t!("status.approval"),
+            Self::Conflict => t!("conflict.pending"),
             Self::Error => t!("status.error"),
             Self::NetworkError => t!("status.network"),
         }
@@ -231,7 +235,7 @@ fn pixels(status: Status, frame: usize, color: bool) -> Result<Vec<u8>> {
     };
     let (middle, bottom, badge) = match status {
         Status::Paused => ("M2.5 12l9.5 4.6", "M2.5 17l9.5 4.6", "M16 14v7m5-7v7"),
-        Status::Error | Status::Approval | Status::NetworkError => (
+        Status::Error | Status::Approval | Status::Conflict | Status::NetworkError => (
             "M2.5 12l9.5 4.6 1.6-.8",
             "M2.5 17l9.5 4.6 1.6-.8",
             "M19 12v4.8m0 4v.1",
@@ -333,6 +337,8 @@ mod tests {
         assert_eq!(state(&settings, &report, true), Status::Syncing);
         report.network_error = Some(crate::network::NetworkIssue::Discovery("offline".into()));
         assert_eq!(state(&settings, &report, false), Status::NetworkError);
+        report.awaiting_choice = true;
+        assert_eq!(state(&settings, &report, false), Status::Conflict);
         report.error = Some(std::sync::Arc::new(anyhow::anyhow!("failed")));
         assert_eq!(state(&settings, &report, true), Status::Error);
         report.pending_delete = Some(("pending".into(), 10));

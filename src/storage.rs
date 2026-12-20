@@ -350,24 +350,51 @@ pub struct Scanner {
     pub excluded: Exclusions,
     pub bodies: BodyCache,
     cache: BTreeMap<PathBuf, (SystemTime, Blob)>,
+    line_endings: BTreeMap<Blob, Blob>,
 }
 
 #[derive(Default)]
 pub struct Scan {
     pub files: std::sync::Arc<Tree>,
+    pub modified: BTreeMap<String, u64>,
     pub skipped: BTreeSet<String>,
 }
 
 impl Scanner {
     pub fn prune(&mut self, maximum: usize) {
-        if self.cache.len() > maximum.saturating_mul(2).max(256) {
+        if self.cache.len().max(self.line_endings.len()) > maximum.saturating_mul(2).max(256) {
             self.invalidate();
         }
     }
 
     pub fn invalidate(&mut self) {
         self.cache.clear();
+        self.line_endings.clear();
         self.bodies.0.clear();
+    }
+
+    // An intentionally different on-disk encoding survives every scan.
+    // Cache successful comparisons by immutable object identity.
+    pub fn matches_target(
+        &mut self,
+        objects: &Path,
+        local: Option<&Blob>,
+        target: Option<&Blob>,
+    ) -> bool {
+        if local == target {
+            return true;
+        }
+        let (Some(a), Some(b)) = (local, target) else {
+            return false;
+        };
+        if self.line_endings.get(a) == Some(b) {
+            return true;
+        }
+        if !crate::model::text::equivalent(objects, local, target) {
+            return false;
+        }
+        self.line_endings.insert(a.clone(), b.clone());
+        true
     }
 
     pub fn scan(
@@ -444,6 +471,9 @@ impl Scanner {
                 }
                 let previous = catalog.get(&relative).and_then(|v| v.value.as_ref());
                 let blob = self.capture(&path, &meta, objects, previous)?;
+                if let Ok(time) = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
+                    scan.modified.insert(relative.clone(), time.as_secs());
+                }
                 ensure!(
                     std::sync::Arc::make_mut(&mut scan.files)
                         .insert(relative.clone(), blob)

@@ -54,6 +54,7 @@ enum Action {
     Manage(management::Edit),
     Language(Language),
     AutoStart,
+    ConfirmConflicts,
     EditFolders,
     Pick,
     Paste,
@@ -274,6 +275,18 @@ impl Dashboard {
                     language.apply();
                     cx.refresh_windows();
                 }
+            }
+            Action::ConfirmConflicts => {
+                let next = Settings {
+                    confirm_conflicts: !self.settings.confirm_conflicts,
+                    ..self.settings.clone()
+                };
+                self.layout.save(&next)?;
+                self.worker.send(Command::Configure(next.clone()))?;
+                if let Some(proposal) = &mut self.proposed {
+                    proposal.confirm_conflicts = next.confirm_conflicts;
+                }
+                self.settings = next;
             }
             Action::AutoStart => {
                 let mut next = self.settings.clone();
@@ -761,6 +774,30 @@ impl Dashboard {
         clickable("login-switch", content, Action::AutoStart, cx)
     }
 
+    fn conflict_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
+        let on = self.settings.confirm_conflicts;
+        let content = row()
+            .gap_3()
+            .py_1()
+            .child(
+                stack()
+                    .flex_1()
+                    .child(bold(t!("conflict.ask"), 14., INK))
+                    .child(label(t!("conflict.hint"), 12., MUTED)),
+            )
+            .child(bold(
+                if on {
+                    t!("common.on")
+                } else {
+                    t!("common.off")
+                },
+                13.,
+                if on { TEAL } else { MUTED },
+            ))
+            .child(switch(on));
+        clickable("confirm-conflicts", content, Action::ConfirmConflicts, cx)
+    }
+
     fn welcome(&self, cx: &Context<Screen>) -> Div {
         stack()
             .gap_5()
@@ -848,7 +885,15 @@ impl Dashboard {
                         row()
                             .gap_3()
                             .justify_between()
-                            .child(label(t!("history.saved"), 14., INK))
+                            .child(label(
+                                if r.awaiting_choice {
+                                    t!("conflict.waiting")
+                                } else {
+                                    t!("history.saved")
+                                },
+                                14.,
+                                if r.awaiting_choice { 0x993b26 } else { INK },
+                            ))
                             .child(button(
                                 t!("history.conflicts"),
                                 "history",
@@ -936,6 +981,7 @@ impl Dashboard {
             Page::Preferences => stack()
                 .gap_4()
                 .child(self.language_picker(cx))
+                .child(card().child(self.conflict_switch(cx)))
                 .child(card().child(self.login_switch(cx))),
             Page::Connection if self.settings.local_only => stack()
                 .gap_4()

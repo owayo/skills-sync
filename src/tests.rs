@@ -94,7 +94,14 @@ fn sync(a: &mut Pc, b: &mut Pc) {
     let (left, right) = pair(a, b, true);
     for (pc, update) in [(a, left.unwrap()), (b, right.unwrap())] {
         pc.engine
-            .reconcile(update.remote.as_slice(), None, None)
+            .reconcile_sources(
+                update
+                    .remote
+                    .iter()
+                    .map(|catalog| ("Test", catalog, update.hello.confirm_conflicts)),
+                None,
+                None,
+            )
             .unwrap();
     }
 }
@@ -544,7 +551,11 @@ fn remote_skill_choice_converges_including_deletions() {
     b.scan();
     let (left, right) = pair(&a, &b, true);
     a.engine
-        .reconcile_sources([("Work", &left.unwrap().remote.unwrap())], None, None)
+        .reconcile_sources(
+            [("Work", &left.unwrap().remote.unwrap(), false)],
+            None,
+            None,
+        )
         .unwrap();
     b.engine
         .reconcile(&[right.unwrap().remote.unwrap()], None, None)
@@ -2084,4 +2095,299 @@ fn keyword_either_transfers() {
     a.scan();
     a.check("left-body/SKILL.md", b"published");
     assert!(!a.roots[1].join("left-private-both").exists());
+}
+
+#[test]
+fn sync_guard_late_join_cannot_relay_an_old_copy() {
+    for future in [false, true] {
+        let (mut a, mut b, mut c) = (Pc::new(), Pc::new(), Pc::new());
+        a.write(0, MARKER, "old\n");
+        a.scan();
+        sync(&mut a, &mut c);
+        a.write(0, MARKER, "new\n");
+        a.scan();
+        sync(&mut a, &mut c);
+        b.write(0, MARKER, "old\n");
+        let day = std::time::Duration::from_secs(86400);
+        let now = std::time::SystemTime::now();
+        fs::File::options()
+            .write(true)
+            .open(b.roots[0].join(MARKER))
+            .unwrap()
+            .set_modified(if future { now + day } else { now - day })
+            .unwrap();
+        b.scan();
+        sync(&mut b, &mut a);
+        sync(&mut b, &mut c);
+        sync(&mut a, &mut c);
+        for pc in [&a, &b, &c] {
+            pc.check(MARKER, b"new\n");
+            assert_eq!(pc.engine.ledger.catalog, a.engine.ledger.catalog);
+        }
+        assert!(!c.engine.ledger.history.iter().any(|entry| entry.conflict));
+        let old = choose(&a, 1);
+        a.engine.reconcile_sources([], Some(&old), None).unwrap();
+        sync(&mut a, &mut c);
+        c.check(MARKER, b"old\n");
+    }
+}
+
+#[test]
+fn sync_guard_offline_peer_keeps_the_body_edit() {
+    for change_endings in [false, true] {
+        let (mut a, mut b, mut c) = (Pc::new(), Pc::new(), Pc::new());
+        a.write(0, MARKER, "old\r\n");
+        a.scan();
+        sync(&mut a, &mut b);
+        sync(&mut a, &mut c);
+        a.write(0, MARKER, "new\n");
+        a.scan();
+        sync(&mut a, &mut c);
+        if change_endings {
+            b.write(0, MARKER, "old\n");
+            assert_eq!(b.scan(), 0);
+        }
+        sync(&mut a, &mut b);
+        sync(&mut a, &mut c);
+        for pc in [&a, &b, &c] {
+            pc.check(MARKER, b"new\n");
+            assert!(!pc.engine.ledger.history.iter().any(|entry| entry.conflict));
+        }
+    }
+}
+
+#[test]
+fn sync_guard_line_endings_are_local_across_restart() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "one\ntwo\n");
+    a.scan();
+    sync(&mut a, &mut b);
+    let before = a.snapshot().hello.digest;
+    a.write(0, MARKER, "one\r\ntwo\r\n");
+    for _ in 0..2 {
+        assert_eq!(a.scan(), 0);
+        assert_eq!(a.snapshot().hello.digest, before);
+        assert!(a.engine.ledger.history.is_empty());
+        assert!(pair(&a, &b, true).0.unwrap().remote.is_none());
+        assert_eq!(
+            fs::read(a.roots[0].join(MARKER)).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        a.engine = Engine::open(&a.engine.data, &a.roots).unwrap();
+    }
+    for text in ["one\r\ntwo", "one\n\ntwo", "one\n\ntwo\n", "edited\r\n"] {
+        a.write(0, MARKER, text);
+        a.scan();
+        sync(&mut a, &mut b);
+        b.check(MARKER, text.as_bytes());
+    }
+}
+
+#[test]
+fn sync_guard_confirmation_is_durable_and_private_until_chosen() {
+    for index in [0, 1] {
+        let (mut a, mut b, mut relay) = (Pc::new(), Pc::new(), Pc::new());
+        a.engine.confirm_conflicts = true;
+        a.write(0, MARKER, "local");
+        a.write(0, "review/local.txt", "local file");
+        b.write(0, MARKER, "remote");
+        b.write(0, "review/remote.txt", "remote file");
+        b.write(0, "another/SKILL.md", "unrelated");
+        a.scan();
+        b.scan();
+        let local_time = a.engine.ledger.catalog[MARKER].modified.unwrap();
+        let remote_time = b.engine.ledger.catalog[MARKER].modified.unwrap();
+        sync(&mut a, &mut b);
+        a.check(MARKER, b"local");
+        b.check(MARKER, b"remote");
+        a.check("another/SKILL.md", b"unrelated");
+        assert!(!a.roots[0].join("review/remote.txt").exists());
+        assert!(!b.roots[0].join("review/local.txt").exists());
+        for pc in [&mut a, &mut b] {
+            assert_eq!(pc.engine.ledger.pending().count(), 1);
+            assert!(!pc.snapshot().catalog.contains_key(MARKER));
+            assert_eq!(pc.scan(), 0);
+            assert_eq!(pc.engine.ledger.history.len(), 1);
+            sync(pc, &mut relay);
+        }
+        assert!(!relay.roots[0].join(MARKER).exists());
+        relay.check("another/SKILL.md", b"unrelated");
+        a.engine = Engine::open(&a.engine.data, &a.roots).unwrap();
+        assert_eq!(a.scan(), 0);
+        let event = a.engine.ledger.pending().next().unwrap();
+        assert_eq!(event.copies[0].modified[MARKER], local_time);
+        assert_eq!(event.copies[1].modified[MARKER], remote_time);
+        let choice = choose(&a, index);
+        a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+        sync(&mut a, &mut b);
+        sync(&mut b, &mut relay);
+        for pc in [&a, &b, &relay] {
+            assert_eq!(pc.engine.ledger.pending().count(), 0);
+            assert_eq!(pc.engine.ledger.catalog, a.engine.ledger.catalog);
+            if index == 0 {
+                pc.check(MARKER, b"local");
+                assert!(!pc.roots[0].join("review/remote.txt").exists());
+            } else {
+                pc.check(MARKER, b"remote");
+                assert!(!pc.roots[0].join("review/local.txt").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn sync_guard_pending_local_edits_invalidate_old_choices() {
+    let mut pc = Pc::new();
+    pc.engine.confirm_conflicts = true;
+    pc.write(0, MARKER, "left");
+    pc.write(1, MARKER, "right");
+    assert_eq!(pc.scan(), 0);
+    assert!(!pc.engine.ledger.catalog.contains_key(MARKER));
+    let stale = choose(&pc, 0);
+    pc.write(1, MARKER, "changed");
+    assert!(pc.engine.reconcile_sources([], Some(&stale), None).is_err());
+    assert_eq!(pc.scan(), 0);
+    assert_eq!(pc.engine.ledger.pending().next().unwrap().copies.len(), 3);
+    let fresh = choose(&pc, 2);
+    pc.engine.reconcile_sources([], Some(&fresh), None).unwrap();
+    pc.check(MARKER, b"changed");
+    assert_eq!(pc.scan(), 0);
+}
+
+#[test]
+fn sync_guard_first_contact_ignores_eol_but_not_binary_changes() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.engine.confirm_conflicts = true;
+    a.write(0, MARKER, "text\n");
+    b.write(0, MARKER, "text\r\n");
+    a.scan();
+    b.scan();
+    sync(&mut a, &mut b);
+    a.check(MARKER, b"text\n");
+    b.check(MARKER, b"text\r\n");
+    assert_eq!(a.engine.ledger.catalog, b.engine.ledger.catalog);
+    assert!(a.engine.ledger.history.is_empty() && b.engine.ledger.history.is_empty());
+    let path = "review/test.bin";
+    for data in [b"\0a\r\n".as_slice(), b"\0a\n", b"\xff\r\n", b"\xff\n"] {
+        a.write(0, path, data);
+        a.scan();
+        sync(&mut a, &mut b);
+        b.check(path, data);
+    }
+}
+
+#[test]
+fn sync_guard_confirmation_defaults_off_and_round_trips() {
+    let pc = Pc::new();
+    let layout = runtime::Layout {
+        home: pc.dir.path().to_owned(),
+        data: pc.engine.data.clone(),
+        name: "test".into(),
+    };
+    assert!(!layout.load().unwrap().confirm_conflicts);
+    fs::write(
+        layout.data.join("settings.json"),
+        br#"{"enabled":false,"key":""}"#,
+    )
+    .unwrap();
+    let mut settings = layout.load().unwrap();
+    assert!(!settings.confirm_conflicts);
+    settings.confirm_conflicts = true;
+    layout.save(&settings).unwrap();
+    assert!(layout.load().unwrap().confirm_conflicts);
+}
+
+#[test]
+fn sync_guard_crlf_and_utf8_across_read_boundaries() {
+    let mut pc = Pc::new();
+    let original = format!(
+        "{}\n{}日\n{}\r",
+        "a".repeat(32767),
+        "b".repeat(32767),
+        "例".repeat(100_000)
+    );
+    let converted = original.replace('\n', "\r\n");
+    pc.write(0, MARKER, &original);
+    pc.scan();
+    let digest = pc.snapshot().hello.digest;
+    pc.write(1, MARKER, &converted);
+    assert_eq!(pc.scan(), 0);
+    assert_eq!(pc.snapshot().hello.digest, digest);
+    assert_eq!(
+        fs::read(pc.roots[1].join(MARKER)).unwrap(),
+        converted.as_bytes()
+    );
+    assert!(pc.engine.ledger.history.is_empty());
+    pc.write(1, MARKER, converted.trim_end_matches('\r'));
+    assert_eq!(pc.scan(), 1);
+}
+
+#[test]
+fn sync_guard_honors_bulk_deletions_on_first_choice() {
+    let mut pc = Pc::new();
+    pc.engine.confirm_conflicts = true;
+    pc.write(0, MARKER, "short");
+    pc.write(1, MARKER, "long");
+    for i in 0..10 {
+        pc.write(1, &format!("review/{i}"), "keep until approved");
+    }
+    pc.scan();
+    let request = choose(&pc, 0);
+    assert!(
+        pc.engine
+            .reconcile_sources([], Some(&request), None)
+            .is_err()
+    );
+    let (token, count) = pc.engine.pending_delete.clone().unwrap();
+    assert_eq!(count, 10);
+    assert!(pc.roots[1].join("review/9").exists());
+    pc.engine
+        .reconcile_sources([], Some(&request), Some(&token))
+        .unwrap();
+    pc.check(MARKER, b"short");
+    assert!(!pc.roots[1].join("review/9").exists());
+}
+
+#[test]
+fn sync_guard_legacy_eol_edit_keeps_the_other_body() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "old\r\n");
+    pc.scan();
+    let mut legacy = (*pc.engine.ledger.catalog).clone();
+    let mut blob = legacy[MARKER].value.clone().unwrap();
+    let bytes = b"old\n";
+    blob.hash = blake3::hash(bytes).to_hex().to_string();
+    blob.size = bytes.len() as u64;
+    fs::write(pc.engine.objects.join(&blob.hash), bytes).unwrap();
+    let edit = model::Version::edit(
+        legacy.get(MARKER),
+        &model::random_key().unwrap(),
+        Some(blob),
+        Some(MARKER),
+    )
+    .unwrap();
+    legacy.insert(MARKER.to_owned(), edit);
+    pc.write(0, MARKER, "new\n");
+    pc.scan();
+    pc.engine.reconcile([&legacy], None, None).unwrap();
+    pc.check(MARKER, b"new\n");
+    assert!(!pc.engine.ledger.history.iter().any(|entry| entry.conflict));
+}
+
+#[test]
+fn sync_guard_legacy_peer_without_dates_converges() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "initial");
+    a.scan();
+    sync(&mut a, &mut b);
+    let mut legacy = serde_json::to_value(&b.engine.ledger.catalog).unwrap();
+    legacy[MARKER]
+        .as_object_mut()
+        .unwrap()
+        .remove("modified")
+        .unwrap();
+    b.engine.ledger.catalog = Arc::new(serde_json::from_value(legacy).unwrap());
+    sync(&mut a, &mut b);
+    assert!(pair(&a, &b, true).0.unwrap().remote.is_none());
+    assert!(a.engine.ledger.history.is_empty());
 }

@@ -31,6 +31,8 @@ pub struct Hello {
     pub name: String,
     pub id: String,
     pub digest: String,
+    #[serde(default)]
+    pub confirm_conflicts: bool,
     // Absent on older clients. Never advertise excluded names.
     #[serde(default)]
     selective: Option<bool>,
@@ -41,6 +43,8 @@ pub struct Hello {
 
 pub struct Snapshot {
     pub hello: Hello,
+    // Keep the pre-filter identity to avoid rebuilding an unchanged snapshot.
+    pub source: Arc<Catalog>,
     pub catalog: Arc<Catalog>,
     pub objects: PathBuf,
     pub(crate) excluded: Exclusions,
@@ -49,7 +53,13 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn from_engine(engine: &Engine, name: String) -> Result<Self> {
-        let catalog = engine.ledger.catalog.clone();
+        // Never advertise a provisional winner, even through a third peer.
+        let mut catalog = engine.ledger.catalog.clone();
+        let held: BTreeSet<_> = engine.ledger.pending().map(|s| s.name.as_str()).collect();
+        if !held.is_empty() {
+            Arc::make_mut(&mut catalog)
+                .retain(|path, _| !held.contains(path.split('/').next().unwrap()));
+        }
         let excluded = engine.scanner.excluded.clone();
         let selective = Some(!excluded.is_empty());
         let mut hash = blake3::Hasher::new();
@@ -64,9 +74,11 @@ impl Snapshot {
                 name,
                 id: engine.ledger.device.clone(),
                 digest,
+                confirm_conflicts: engine.confirm_conflicts,
                 selective,
                 marker_first: Some(excluded.has_body_rules()),
             },
+            source: engine.ledger.catalog.clone(),
             catalog,
             objects: engine.objects.clone(),
             excluded,
