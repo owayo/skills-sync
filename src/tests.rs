@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::Engine;
+use crate::model::{ConflictMode, ReviewReason};
 use crate::wire::{Snapshot, Update};
 use std::{
     net::{TcpListener, TcpStream},
@@ -23,6 +24,12 @@ impl Pc {
         let roots = vec![dir.path().join("claude"), dir.path().join("codex")];
         let engine = Engine::open(&dir.path().join("state"), &roots).unwrap();
         Self { dir, roots, engine }
+    }
+
+    fn automatic() -> Self {
+        let mut pc = Self::new();
+        pc.engine.conflict_mode = ConflictMode::Automatic;
+        pc
     }
 
     fn write(&self, side: usize, name: &str, text: impl AsRef<[u8]>) {
@@ -98,7 +105,7 @@ fn sync(a: &mut Pc, b: &mut Pc) {
                 update
                     .remote
                     .iter()
-                    .map(|catalog| ("Test", catalog, update.hello.confirm_conflicts)),
+                    .map(|catalog| ("Test", catalog, update.hello.conflict_mode)),
                 None,
                 None,
             )
@@ -147,7 +154,7 @@ fn encrypted_two_way_sync_deltas_restart_and_deletion() {
 
 #[test]
 fn concurrent_edits_converge_preserving_both_versions() {
-    let (mut a, mut b) = (Pc::new(), Pc::new());
+    let (mut a, mut b) = (Pc::automatic(), Pc::automatic());
     a.write(0, MARKER, "start");
     a.scan();
     b.scan();
@@ -275,8 +282,8 @@ fn repeated_merges_by_the_same_writers_reuse_the_clock_entry() {
 }
 
 #[test]
-fn different_delivery_orders_can_reconcile_a_divergent_multi_writer_clock() {
-    let (mut a, mut b, mut relay) = (Pc::new(), Pc::new(), Pc::new());
+fn different_delivery_orders_prefer_edits_over_joined_imports() {
+    let (mut a, mut b, mut relay) = (Pc::automatic(), Pc::automatic(), Pc::automatic());
     let mut versions = ["one", "two", "three"];
     versions.sort_by_key(|s| blake3::hash(s.as_bytes()).to_hex());
     let [second, independent, first] = versions;
@@ -303,7 +310,9 @@ fn different_delivery_orders_can_reconcile_a_divergent_multi_writer_clock() {
     let left = &a.engine.ledger.catalog[MARKER];
     let right = &relay.engine.ledger.catalog[MARKER];
     assert_eq!(left.clock, right.clock);
-    assert_ne!(left.value, right.value);
+    // Joining two imports first must not give them priority over an edit.
+    assert_eq!(left.value, right.value);
+    a.check(MARKER, second.as_bytes());
     sync(&mut a, &mut relay);
     sync(&mut a, &mut b);
     assert_eq!(a.engine.ledger.catalog, relay.engine.ledger.catalog);
@@ -354,7 +363,7 @@ fn merged_versions_converge_across_three_peers_and_immediate_follow_up_edits() {
 
 #[test]
 fn missing_base_or_old_catalog_does_not_block_sync() {
-    let (mut a, mut b) = (Pc::new(), Pc::new());
+    let (mut a, mut b) = (Pc::automatic(), Pc::automatic());
     a.write(0, MARKER, "a\n-\nb\n");
     a.scan();
     sync(&mut a, &mut b);
@@ -402,7 +411,7 @@ fn unsafe_or_conflicting_inputs_keep_exact_whole_files() {
         ("review/example.md", "a\nb\nc", "A\0\nb\nc", "a\nb\nC"),
         ("review/notes.txt", "a\nb\nc", "A\nb\nc", "a\nb\nC"),
     ] {
-        let mut pc = Pc::new();
+        let mut pc = Pc::automatic();
         pc.write(0, MARKER, "skill");
         pc.write(0, path, original);
         pc.scan();
@@ -444,7 +453,7 @@ fn merged_marker_must_still_pass_body_rules() {
 
 #[test]
 fn same_name_skills_merge_by_path_on_first_sync_and_after_deletion() {
-    let (mut a, mut b) = (Pc::new(), Pc::new());
+    let (mut a, mut b) = (Pc::automatic(), Pc::automatic());
     a.write(0, MARKER, "version A");
     b.write(0, MARKER, "version B");
     a.write(0, "review/guide.md", "guide");
@@ -486,7 +495,7 @@ fn local_mirrors_have_independent_histories() {
 
 #[test]
 fn skill_conflict_keeps_complete_inputs_and_allows_switching_after_restart() {
-    let mut pc = Pc::new();
+    let mut pc = Pc::automatic();
     pc.write(0, MARKER, "A");
     pc.write(0, "review/ref/doc.md", "B");
     pc.write(0, "review/left", "only A");
@@ -542,7 +551,7 @@ fn skill_conflict_keeps_complete_inputs_and_allows_switching_after_restart() {
 
 #[test]
 fn remote_skill_choice_converges_including_deletions() {
-    let (mut a, mut b) = (Pc::new(), Pc::new());
+    let (mut a, mut b) = (Pc::automatic(), Pc::automatic());
     a.write(0, MARKER, "Home");
     a.write(0, "review/home", "home");
     b.write(0, MARKER, "Work");
@@ -552,7 +561,11 @@ fn remote_skill_choice_converges_including_deletions() {
     let (left, right) = pair(&a, &b, true);
     a.engine
         .reconcile_sources(
-            [("Work", &left.unwrap().remote.unwrap(), false)],
+            [(
+                "Work",
+                &left.unwrap().remote.unwrap(),
+                ConflictMode::Automatic,
+            )],
             None,
             None,
         )
@@ -595,7 +608,7 @@ fn remote_skill_choice_converges_including_deletions() {
 
 #[test]
 fn skill_choice_checks_live_edits_exclusions_and_saved_objects_before_writing() {
-    let mut pc = Pc::new();
+    let mut pc = Pc::automatic();
     pc.write(0, MARKER, "first");
     pc.write(1, MARKER, "other");
     pc.scan();
@@ -821,6 +834,7 @@ fn previously_tracked_system_paths_are_detached_without_deletion() {
         blob,
         when: 1,
         conflict: false,
+        reason: None,
         merged: false,
         skill: None,
     };
@@ -1072,6 +1086,7 @@ fn attaching_a_stale_copy_keeps_the_synced_file_and_backs_up_the_import() {
     pc.write(2, MARKER, "older copy");
     pc.write(2, "review/guide.md", "new file");
     pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+    pc.engine.conflict_mode = ConflictMode::Automatic;
     pc.scan();
     pc.check(MARKER, b"synced");
     pc.check("review/guide.md", b"new file");
@@ -2100,7 +2115,7 @@ fn keyword_either_transfers() {
 #[test]
 fn sync_guard_late_join_cannot_relay_an_old_copy() {
     for future in [false, true] {
-        let (mut a, mut b, mut c) = (Pc::new(), Pc::new(), Pc::new());
+        let (mut a, mut b, mut c) = (Pc::automatic(), Pc::automatic(), Pc::automatic());
         a.write(0, MARKER, "old\n");
         a.scan();
         sync(&mut a, &mut c);
@@ -2187,7 +2202,7 @@ fn sync_guard_line_endings_are_local_across_restart() {
 fn sync_guard_confirmation_is_durable_and_private_until_chosen() {
     for index in [0, 1] {
         let (mut a, mut b, mut relay) = (Pc::new(), Pc::new(), Pc::new());
-        a.engine.confirm_conflicts = true;
+        a.engine.conflict_mode = ConflictMode::Always;
         a.write(0, MARKER, "local");
         a.write(0, "review/local.txt", "local file");
         b.write(0, MARKER, "remote");
@@ -2238,7 +2253,7 @@ fn sync_guard_confirmation_is_durable_and_private_until_chosen() {
 #[test]
 fn sync_guard_pending_local_edits_invalidate_old_choices() {
     let mut pc = Pc::new();
-    pc.engine.confirm_conflicts = true;
+    pc.engine.conflict_mode = ConflictMode::Always;
     pc.write(0, MARKER, "left");
     pc.write(1, MARKER, "right");
     assert_eq!(pc.scan(), 0);
@@ -2257,7 +2272,7 @@ fn sync_guard_pending_local_edits_invalidate_old_choices() {
 #[test]
 fn sync_guard_first_contact_ignores_eol_but_not_binary_changes() {
     let (mut a, mut b) = (Pc::new(), Pc::new());
-    a.engine.confirm_conflicts = true;
+    a.engine.conflict_mode = ConflictMode::Always;
     a.write(0, MARKER, "text\n");
     b.write(0, MARKER, "text\r\n");
     a.scan();
@@ -2277,24 +2292,36 @@ fn sync_guard_first_contact_ignores_eol_but_not_binary_changes() {
 }
 
 #[test]
-fn sync_guard_confirmation_defaults_off_and_round_trips() {
+fn sync_guard_settings_migrate_and_round_trip() {
     let pc = Pc::new();
     let layout = runtime::Layout {
         home: pc.dir.path().to_owned(),
         data: pc.engine.data.clone(),
         name: "test".into(),
     };
-    assert!(!layout.load().unwrap().confirm_conflicts);
-    fs::write(
-        layout.data.join("settings.json"),
-        br#"{"enabled":false,"key":""}"#,
-    )
-    .unwrap();
+    assert_eq!(layout.load().unwrap().conflict_mode, ConflictMode::Safe);
+    for (extra, expected) in [
+        ("", ConflictMode::Safe),
+        (r#","confirm_conflicts":false"#, ConflictMode::Safe),
+        (r#","confirm_conflicts":true"#, ConflictMode::Always),
+    ] {
+        fs::write(
+            layout.data.join("settings.json"),
+            format!(r#"{{"enabled":false,"key":""{extra}}}"#),
+        )
+        .unwrap();
+        assert_eq!(layout.load().unwrap().conflict_mode, expected);
+    }
     let mut settings = layout.load().unwrap();
-    assert!(!settings.confirm_conflicts);
-    settings.confirm_conflicts = true;
-    layout.save(&settings).unwrap();
-    assert!(layout.load().unwrap().confirm_conflicts);
+    for mode in [
+        ConflictMode::Automatic,
+        ConflictMode::Safe,
+        ConflictMode::Always,
+    ] {
+        settings.conflict_mode = mode;
+        layout.save(&settings).unwrap();
+        assert_eq!(layout.load().unwrap().conflict_mode, mode);
+    }
 }
 
 #[test]
@@ -2325,7 +2352,7 @@ fn sync_guard_crlf_and_utf8_across_read_boundaries() {
 #[test]
 fn sync_guard_honors_bulk_deletions_on_first_choice() {
     let mut pc = Pc::new();
-    pc.engine.confirm_conflicts = true;
+    pc.engine.conflict_mode = ConflictMode::Always;
     pc.write(0, MARKER, "short");
     pc.write(1, MARKER, "long");
     for i in 0..10 {
@@ -2390,4 +2417,372 @@ fn sync_guard_legacy_peer_without_dates_converges() {
     sync(&mut a, &mut b);
     assert!(pair(&a, &b, true).0.unwrap().remote.is_none());
     assert!(a.engine.ledger.history.is_empty());
+}
+
+#[test]
+fn sync_guard_duplicate_imports_cannot_roll_back_three_computers() {
+    for (first, second) in [
+        ("old\n", "old\n"),
+        ("old\n", "old\r\n"),
+        ("old\r\n", "old\n"),
+    ] {
+        for reverse in [false, true] {
+            let (mut a, mut b, mut c) = (Pc::automatic(), Pc::automatic(), Pc::automatic());
+            a.write(0, MARKER, "old\n");
+            a.scan();
+            sync(&mut a, &mut c);
+            // Editing on C advances a different actor once. Both C and the
+            // untouched import on B now have two counters with value 1.
+            c.write(0, MARKER, "new\n");
+            c.scan();
+            sync(&mut a, &mut c);
+            b.write(0, MARKER, first);
+            b.write(1, MARKER, second);
+            b.scan();
+            assert!(b.engine.ledger.history.is_empty());
+            b.engine = Engine::open(&b.engine.data, &b.roots).unwrap();
+            b.engine.conflict_mode = ConflictMode::Automatic;
+            for pc in [&a, &b] {
+                let clock = &pc.engine.ledger.catalog[MARKER].clock;
+                assert_eq!(clock.len(), 2);
+                assert!(clock.values().all(|tick| *tick == 1));
+            }
+            for _ in 0..2 {
+                if reverse {
+                    sync(&mut b, &mut a);
+                } else {
+                    sync(&mut a, &mut b);
+                }
+                sync(&mut a, &mut c);
+                a.check(MARKER, b"new\n");
+                c.check(MARKER, b"new\n");
+                b.check(MARKER, b"new\n");
+            }
+            assert!(!c.engine.ledger.history.iter().any(|entry| entry.conflict));
+        }
+    }
+}
+
+#[test]
+fn sync_guard_incompatible_peer_never_exchanges_catalogs() {
+    let (mut a, mut b, mut c) = (Pc::automatic(), Pc::automatic(), Pc::automatic());
+    a.write(0, MARKER, "old\n");
+    a.scan();
+    sync(&mut a, &mut c);
+    a.write(0, MARKER, "new\n");
+    a.scan();
+    sync(&mut a, &mut c);
+    b.write(0, MARKER, "old\n");
+    b.write(0, "private/SKILL.md", "must never transfer");
+    b.scan();
+    let legacy = || {
+        let mut snapshot = b.snapshot();
+        let mut hello = serde_json::to_value(&snapshot.hello).unwrap();
+        let fields = hello.as_object_mut().unwrap();
+        fields.remove("reconciliation");
+        fields.remove("conflict_mode");
+        snapshot.hello = serde_json::from_value(hello).unwrap();
+        snapshot
+    };
+    let new_hash = a.engine.ledger.catalog[MARKER]
+        .value
+        .as_ref()
+        .unwrap()
+        .hash
+        .clone();
+    let private_hash = &b.engine.ledger.catalog["private/SKILL.md"]
+        .value
+        .as_ref()
+        .unwrap()
+        .hash;
+    for _ in 0..2 {
+        let (old, current) = pair_snapshots(&b, &a, &legacy(), Arc::new(a.snapshot()), true);
+        assert!(old.is_err());
+        let (other, old) = pair_snapshots(&a, &b, &a.snapshot(), Arc::new(legacy()), true);
+        assert!(old.is_err());
+        for update in [current.unwrap(), other.unwrap()] {
+            assert!(!update.hello.compatible());
+            assert_eq!(update.hello.id, b.engine.ledger.device);
+            assert!(update.remote.is_none());
+        }
+        assert!(!b.engine.objects.join(&new_hash).exists());
+        assert!(!a.engine.objects.join(private_hash).exists());
+        sync(&mut a, &mut c);
+        a.check(MARKER, b"new\n");
+        c.check(MARKER, b"new\n");
+    }
+    // A compatible peer that reconnects can immediately transfer again.
+    sync(&mut a, &mut b);
+    b.check(MARKER, b"new\n");
+    a.check("private/SKILL.md", b"must never transfer");
+}
+
+fn pending_reason(pc: &Pc) -> ReviewReason {
+    let pending = pc.engine.ledger.pending().next().unwrap();
+    assert!(pending.copies.len() >= 2);
+    assert!(!pc.snapshot().catalog.contains_key(MARKER));
+    pc.engine
+        .ledger
+        .history
+        .iter()
+        .find(|entry| entry.skill.as_deref() == Some(pending))
+        .unwrap()
+        .reason
+        .unwrap()
+}
+
+#[test]
+fn sync_guard_upgraded_ledgers_require_a_choice_even_in_automatic_mode() {
+    for same_clock in [false, true] {
+        let (mut a, mut b, mut c) = (Pc::automatic(), Pc::automatic(), Pc::automatic());
+        for (pc, value) in [(&mut a, "new"), (&mut b, "old")] {
+            pc.write(0, MARKER, value);
+            pc.write(1, MARKER, value);
+            pc.scan();
+        }
+        // Read an actual ledger without the origin field. Older clients
+        // can also leave the same joined clock with different contents.
+        let file = b.engine.data.join("ledger.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_reader(File::open(&file).unwrap()).unwrap();
+        let record = &mut legacy["catalog"][MARKER];
+        record.as_object_mut().unwrap().remove("origin").unwrap();
+        if same_clock {
+            record["clock"] = serde_json::to_value(&a.engine.ledger.catalog[MARKER].clock).unwrap();
+        }
+        storage::save_json(&file, &legacy).unwrap();
+        b.engine = Engine::open(&b.engine.data, &b.roots).unwrap();
+        b.engine.conflict_mode = ConflictMode::Automatic;
+        sync(&mut a, &mut c);
+        for _ in 0..2 {
+            sync(&mut a, &mut b);
+            sync(&mut b, &mut c);
+            for pc in [&a, &b] {
+                assert_eq!(
+                    pending_reason(pc),
+                    if same_clock {
+                        ReviewReason::Divergent
+                    } else {
+                        ReviewReason::UnknownOrigin
+                    }
+                );
+            }
+            a.check(MARKER, b"new");
+            b.check(MARKER, b"old");
+            c.check(MARKER, b"new");
+        }
+        let choice = choose(&a, 0);
+        a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+        sync(&mut a, &mut b);
+        sync(&mut b, &mut c);
+        for pc in [&a, &b, &c] {
+            pc.check(MARKER, b"new");
+            assert_eq!(pc.engine.ledger.pending().count(), 0);
+            assert_eq!(pc.engine.ledger.catalog, a.engine.ledger.catalog);
+        }
+    }
+}
+
+#[test]
+fn sync_guard_safe_mode_holds_initial_copies_and_unordered_edits_on_both_peers() {
+    for first in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::automatic());
+        a.write(0, MARKER, "old\n");
+        a.scan();
+        if first {
+            b.write(0, MARKER, "old\n");
+            b.write(1, MARKER, "old\r\n");
+        } else {
+            sync(&mut a, &mut b);
+            b.write(0, MARKER, "different edit\n");
+        }
+        b.scan();
+        a.write(0, MARKER, "new\n");
+        a.scan();
+        sync(&mut a, &mut b);
+        for pc in [&a, &b] {
+            assert_eq!(pc.engine.ledger.pending().next().unwrap().copies.len(), 2);
+            assert_eq!(
+                pending_reason(pc),
+                if first {
+                    ReviewReason::Import
+                } else {
+                    ReviewReason::Concurrent
+                }
+            );
+        }
+        a.check(MARKER, b"new\n");
+        let choice = choose(&a, 0);
+        a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+        sync(&mut a, &mut b);
+        b.check(MARKER, b"new\n");
+    }
+}
+
+#[test]
+fn sync_guard_ordered_rollback_is_private_until_selected() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    for text in ["old\n", "new\n"] {
+        a.write(0, MARKER, text);
+        a.scan();
+        sync(&mut a, &mut b);
+    }
+    let previous = a.engine.ledger.catalog.clone();
+    // All folders changed at once. The only original is in the ledger.
+    for root in 0..2 {
+        a.write(root, MARKER, "old\r\n");
+    }
+    a.write(0, "other/SKILL.md", "independent");
+    a.scan();
+    assert_eq!(pending_reason(&a), ReviewReason::Previous);
+    assert_eq!(a.engine.ledger.catalog[MARKER], previous[MARKER]);
+    sync(&mut a, &mut b);
+    b.check(MARKER, b"new\n");
+    b.check("other/SKILL.md", b"independent");
+    a.engine = Engine::open(&a.engine.data, &a.roots).unwrap();
+    assert_eq!(a.scan(), 0);
+    let choice = choose(&a, 0);
+    a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+    sync(&mut a, &mut b);
+    b.check(MARKER, b"old\r\n");
+    assert_eq!(b.engine.ledger.pending().count(), 0);
+    assert_eq!(a.engine.ledger.catalog, b.engine.ledger.catalog);
+}
+
+#[test]
+fn sync_guard_safe_peer_checks_ordered_changes_but_accepts_explicit_file_restores() {
+    for explicit in [false, true] {
+        let (mut a, mut b) = (Pc::automatic(), Pc::new());
+        for text in ["old", "new"] {
+            a.write(0, MARKER, text);
+            a.scan();
+            sync(&mut a, &mut b);
+        }
+        if explicit {
+            let backup = a.engine.ledger.history[0].clone();
+            a.engine.reconcile(&[], Some(&backup), None).unwrap();
+        } else {
+            a.write(0, MARKER, "old");
+            a.scan();
+        }
+        a.check(MARKER, b"old");
+        sync(&mut a, &mut b);
+        if explicit {
+            b.check(MARKER, b"old");
+            assert_eq!(b.engine.ledger.pending().count(), 0);
+        } else {
+            b.check(MARKER, b"new");
+            assert_eq!(pending_reason(&b), ReviewReason::Previous);
+        }
+    }
+}
+
+#[test]
+fn sync_guard_safe_mode_checks_source_time_and_large_losses() {
+    for reason in [
+        ReviewReason::Older,
+        ReviewReason::Shorter,
+        ReviewReason::FewerFiles,
+    ] {
+        let mut pc = Pc::new();
+        let base = "a".repeat(512);
+        pc.write(0, MARKER, &base);
+        for file in ["one", "two", "three"] {
+            pc.write(0, &format!("review/{file}"), file);
+        }
+        pc.scan();
+        match reason {
+            ReviewReason::Older => {
+                pc.write(0, MARKER, "b".repeat(512));
+                let modified = pc.engine.ledger.catalog[MARKER].modified.unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(pc.roots[0].join(MARKER))
+                    .unwrap()
+                    .set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified - 86_400),
+                    )
+                    .unwrap();
+            }
+            ReviewReason::Shorter => pc.write(0, MARKER, "b".repeat(256)),
+            ReviewReason::FewerFiles => {
+                for file in ["one", "two"] {
+                    fs::remove_file(pc.roots[0].join(format!("review/{file}"))).unwrap();
+                }
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(pc.scan(), 0);
+        assert_eq!(pending_reason(&pc), reason);
+        assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), base.as_bytes());
+        assert!(pc.roots[1].join("review/two").is_file());
+        let keep = choose(&pc, 1);
+        pc.engine.reconcile_sources([], Some(&keep), None).unwrap();
+        pc.check(MARKER, base.as_bytes());
+        pc.check("review/two", b"two");
+    }
+}
+
+#[test]
+fn sync_guard_always_also_asks_when_an_edit_would_survive_a_deletion() {
+    for mode in [ConflictMode::Safe, ConflictMode::Always] {
+        let (mut a, mut b) = (Pc::new(), Pc::automatic());
+        a.engine.conflict_mode = mode;
+        a.write(0, MARKER, "base");
+        a.scan();
+        sync(&mut a, &mut b);
+        fs::remove_file(a.roots[0].join(MARKER)).unwrap();
+        a.scan();
+        b.write(0, MARKER, "edited");
+        b.scan();
+        sync(&mut a, &mut b);
+        for pc in [&a, &b] {
+            if mode == ConflictMode::Always {
+                assert_eq!(pending_reason(pc), ReviewReason::DeleteEdit);
+            } else {
+                assert_eq!(pc.engine.ledger.pending().count(), 0);
+                pc.check(MARKER, b"edited");
+            }
+        }
+    }
+}
+
+#[test]
+fn sync_guard_legacy_repair_cannot_overwrite_a_newer_body_as_a_successor() {
+    let (mut a, mut b) = (Pc::automatic(), Pc::automatic());
+    a.write(0, MARKER, "current");
+    a.scan();
+    sync(&mut a, &mut b);
+    b.write(0, MARKER, "stale");
+    b.scan();
+    let mut legacy = serde_json::to_value(&b.engine.ledger.catalog).unwrap();
+    legacy[MARKER].as_object_mut().unwrap().remove("origin");
+    b.engine.ledger.catalog = Arc::new(serde_json::from_value(legacy).unwrap());
+    for _ in 0..2 {
+        sync(&mut a, &mut b);
+        a.check(MARKER, b"current");
+        assert_eq!(pending_reason(&a), ReviewReason::UnknownOrigin);
+    }
+}
+
+#[test]
+fn sync_guard_initial_import_cannot_silently_restore_a_deleted_skill() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "old");
+    a.scan();
+    fs::remove_dir_all(a.roots[0].join("review")).unwrap();
+    a.scan();
+    b.write(1, MARKER, "old");
+    b.scan();
+    sync(&mut a, &mut b);
+    for pc in [&a, &b] {
+        assert_eq!(pending_reason(pc), ReviewReason::Import);
+    }
+    assert!(!a.roots[0].join(MARKER).exists());
+    let keep_deleted = choose(&a, 1);
+    a.engine
+        .reconcile_sources([], Some(&keep_deleted), None)
+        .unwrap();
+    sync(&mut a, &mut b);
+    assert!(b.roots.iter().all(|root| !root.join(MARKER).exists()));
 }

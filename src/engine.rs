@@ -9,8 +9,8 @@ use std::{
 
 use crate::{
     model::{
-        Backup, Catalog, Exclusions, Ledger, Restore, Version, random_key, text, valid_hash,
-        validate,
+        Backup, Catalog, ConflictMode, Exclusions, Ledger, Restore, ReviewReason, Version,
+        random_key, text, valid_hash, validate,
     },
     storage::{
         Scanner, check_root, excluded_path, install, management::Removal, remove_excluded,
@@ -27,7 +27,7 @@ pub struct Engine {
     pub ledger: Ledger,
     pub scanner: Scanner,
     pub skipped: usize,
-    pub confirm_conflicts: bool,
+    pub conflict_mode: ConflictMode,
     pub pending_delete: Option<(String, usize)>,
 }
 
@@ -177,7 +177,7 @@ impl Engine {
             ledger,
             scanner,
             skipped: 0,
-            confirm_conflicts: false,
+            conflict_mode: ConflictMode::default(),
             pending_delete: None,
         })
     }
@@ -249,7 +249,7 @@ impl Engine {
         approval: Option<&str>,
     ) -> Result<usize> {
         self.reconcile_sources(
-            remote.into_iter().map(|c| ("", c, false)),
+            remote.into_iter().map(|c| ("", c, ConflictMode::Automatic)),
             restore.cloned().map(Restore::File).as_ref(),
             approval,
         )
@@ -259,7 +259,7 @@ impl Engine {
     // therefore contribute no deletions. No wall-clock time enters resolution.
     pub fn reconcile_sources<'a>(
         &mut self,
-        remote: impl IntoIterator<Item = (&'a str, &'a Catalog, bool)>,
+        remote: impl IntoIterator<Item = (&'a str, &'a Catalog, ConflictMode)>,
         restore: Option<&Restore>,
         approval: Option<&str>,
     ) -> Result<usize> {
@@ -328,6 +328,7 @@ impl Engine {
                         blob: blob.clone(),
                         when: crate::model::now(),
                         conflict: true,
+                        reason: Some(ReviewReason::Import),
                         merged: false,
                         skill: None,
                     });

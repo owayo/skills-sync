@@ -18,7 +18,7 @@ use std::{
 use crate::{
     activity::Activity,
     engine::Engine,
-    model::{Backup, Catalog, Exclusions, Restore, now, valid_hash},
+    model::{Backup, Catalog, ConflictMode, Exclusions, Restore, now, valid_hash},
     network::{Network, NetworkIssue},
     storage::{management::Removal, save_json, watched_path},
     wire::Snapshot,
@@ -139,8 +139,28 @@ pub struct Settings {
     pub excluded_skills: Exclusions,
     #[serde(default)]
     pub hide_excluded_skills: bool,
-    #[serde(default)]
-    pub confirm_conflicts: bool,
+    #[serde(
+        default,
+        alias = "confirm_conflicts",
+        deserialize_with = "read_conflict_mode"
+    )]
+    pub conflict_mode: ConflictMode,
+}
+
+fn read_conflict_mode<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<ConflictMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Mode(ConflictMode),
+        Legacy(bool),
+    }
+    Saved::deserialize(input).map(|saved| match saved {
+        Saved::Mode(mode) => mode,
+        Saved::Legacy(true) => ConflictMode::Always,
+        Saved::Legacy(false) => ConflictMode::Safe,
+    })
 }
 
 fn start_by_default() -> bool {
@@ -159,7 +179,7 @@ impl Default for Settings {
             folders: Vec::new(),
             excluded_skills: Exclusions::default(),
             hide_excluded_skills: false,
-            confirm_conflicts: false,
+            conflict_mode: ConflictMode::default(),
         }
     }
 }
@@ -207,13 +227,21 @@ impl Settings {
     }
 }
 
+#[derive(Clone)]
+pub struct PeerStatus {
+    pub name: String,
+    pub ip: String,
+    pub seen: u64,
+    pub compatible: bool,
+}
+
 #[derive(Default, Clone)]
 pub struct Report {
     pub rule_matches: Option<Arc<Exclusions>>,
     pub skills: Arc<Vec<(String, usize)>>,
     pub catalog: Arc<Catalog>,
     pub history: Arc<Vec<Backup>>,
-    pub peers: BTreeMap<String, (String, String, u64)>,
+    pub peers: BTreeMap<String, PeerStatus>,
     pub folders: usize,
     pub skipped: usize,
     pub checked: u64,
@@ -374,7 +402,7 @@ fn run(
         settings.excluded_skills.clone(),
     )?;
     engine.scanner.activity = activity.clone();
-    engine.confirm_conflicts = settings.confirm_conflicts;
+    engine.conflict_mode = settings.conflict_mode;
     let mut report = Report {
         folders: engine.roots.len(),
         ..Default::default()
@@ -412,7 +440,7 @@ fn run(
     })
     .ok();
     let mut network: Option<Network> = None;
-    let mut pending: BTreeMap<String, (Catalog, bool)> = BTreeMap::new();
+    let mut pending: BTreeMap<String, (Catalog, ConflictMode)> = BTreeMap::new();
     let mut due = Instant::now();
     let mut stable = due;
     let mut full = due + Duration::from_secs(300);
@@ -453,17 +481,25 @@ fn run(
                 report.network_error = None;
                 report
                     .peers
-                    .retain(|_, (_, _, seen)| now().saturating_sub(*seen) < 3600);
+                    .retain(|_, peer| now().saturating_sub(peer.seen) < 3600);
                 for (addr, update) in updates {
+                    let compatible = update.hello.compatible();
                     let id = update.hello.id;
                     report.peers.insert(
                         id.clone(),
-                        (update.hello.name, addr.ip().to_string(), now()),
+                        PeerStatus {
+                            name: update.hello.name,
+                            ip: addr.ip().to_string(),
+                            seen: now(),
+                            compatible,
+                        },
                     );
-                    if let Some(catalog) = update.remote
+                    if !compatible {
+                        pending.remove(&id);
+                    } else if let Some(catalog) = update.remote
                         && (pending.len() < 4 || pending.contains_key(&id))
                     {
-                        pending.insert(id, (catalog, update.hello.confirm_conflicts));
+                        pending.insert(id, (catalog, update.hello.conflict_mode));
                         due = Instant::now();
                     }
                 }
@@ -480,12 +516,12 @@ fn run(
             full = Instant::now() + Duration::from_secs(300);
         }
         let result = engine.reconcile_sources(
-            pending.iter().map(|(id, (catalog, confirm))| {
+            pending.iter().map(|(id, (catalog, mode))| {
                 let name = report
                     .peers
                     .get(id)
-                    .map_or(id.as_str(), |(name, _, _)| name.as_str());
-                (name, catalog, *confirm)
+                    .map_or(id.as_str(), |peer| peer.name.as_str());
+                (name, catalog, *mode)
             }),
             restore.as_ref(),
             approval.take().as_deref(),

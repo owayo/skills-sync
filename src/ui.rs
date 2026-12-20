@@ -10,7 +10,7 @@ use std::{fs::File, net::Ipv4Addr};
 use crate::{
     folders::{self, Folders},
     icons::icon,
-    model::{Backup, Restore, now, random_key},
+    model::{Backup, ConflictMode, Restore, now, random_key},
     runtime::{Command, Layout, Report, Settings, Worker},
     tray::Status,
 };
@@ -54,7 +54,7 @@ enum Action {
     Manage(management::Edit),
     Language(Language),
     AutoStart,
-    ConfirmConflicts,
+    ConflictMode(ConflictMode),
     EditFolders,
     Pick,
     Paste,
@@ -276,15 +276,18 @@ impl Dashboard {
                     cx.refresh_windows();
                 }
             }
-            Action::ConfirmConflicts => {
+            Action::ConflictMode(conflict_mode) => {
+                if self.settings.conflict_mode == conflict_mode {
+                    return Ok(());
+                }
                 let next = Settings {
-                    confirm_conflicts: !self.settings.confirm_conflicts,
+                    conflict_mode,
                     ..self.settings.clone()
                 };
                 self.layout.save(&next)?;
                 self.worker.send(Command::Configure(next.clone()))?;
                 if let Some(proposal) = &mut self.proposed {
-                    proposal.confirm_conflicts = next.confirm_conflicts;
+                    proposal.conflict_mode = conflict_mode;
                 }
                 self.settings = next;
             }
@@ -449,19 +452,21 @@ impl Dashboard {
         Ok(())
     }
 
-    fn language_picker(&self, cx: &Context<Screen>) -> Div {
+    fn picker<T: Copy + PartialEq>(
+        id: &'static str,
+        current: T,
+        options: [(T, SharedString); 3],
+        action: fn(T) -> Action,
+        cx: &Context<Screen>,
+    ) -> Div {
         let mut choices = row()
             .h(px(44.))
             .rounded_lg()
             .bg(rgb(0xe5ebf2))
             .p_1()
             .gap_1();
-        for (choice, name) in [
-            (Language::System, t!("language.auto")),
-            (Language::Ja, "日本語".into()),
-            (Language::En, "English".into()),
-        ] {
-            let selected = choice == self.settings.language;
+        for (index, (choice, name)) in options.into_iter().enumerate() {
+            let selected = choice == current;
             let tab = row()
                 .h_full()
                 .flex_1()
@@ -470,13 +475,12 @@ impl Dashboard {
                 .when(selected, |d| d.bg(rgb(TEAL)))
                 .when(!selected, |d| d.hover(|s| s.bg(rgb(WHITE))))
                 .child(bold(name, 14., if selected { WHITE } else { INK }));
-            choices = choices.child(clickable(
-                ("language", choice as usize),
-                tab,
-                Action::Language(choice),
-                cx,
-            ));
+            choices = choices.child(clickable((id, index), tab, action(choice), cx));
         }
+        choices
+    }
+
+    fn language_picker(&self, cx: &Context<Screen>) -> Div {
         card()
             .child(
                 stack()
@@ -484,7 +488,17 @@ impl Dashboard {
                     .child(bold(t!("language.label"), 15., INK))
                     .child(label(t!("language.hint"), 13., MUTED)),
             )
-            .child(choices)
+            .child(Self::picker(
+                "language",
+                self.settings.language,
+                [
+                    (Language::System, t!("language.auto").into()),
+                    (Language::Ja, "日本語".into()),
+                    (Language::En, "English".into()),
+                ],
+                Action::Language,
+                cx,
+            ))
     }
 
     fn sync_error(&self) -> Option<String> {
@@ -774,28 +788,31 @@ impl Dashboard {
         clickable("login-switch", content, Action::AutoStart, cx)
     }
 
-    fn conflict_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
-        let on = self.settings.confirm_conflicts;
-        let content = row()
-            .gap_3()
-            .py_1()
+    fn conflict_picker(&self, cx: &Context<Screen>) -> Div {
+        let mode = self.settings.conflict_mode;
+        let hint = match mode {
+            ConflictMode::Automatic => t!("conflict.automatic_hint"),
+            ConflictMode::Safe => t!("conflict.safe_hint"),
+            ConflictMode::Always => t!("conflict.always_hint"),
+        };
+        card()
             .child(
                 stack()
-                    .flex_1()
-                    .child(bold(t!("conflict.ask"), 14., INK))
-                    .child(label(t!("conflict.hint"), 12., MUTED)),
+                    .gap_1()
+                    .child(bold(t!("conflict.mode"), 15., INK))
+                    .child(label(hint, 13., MUTED)),
             )
-            .child(bold(
-                if on {
-                    t!("common.on")
-                } else {
-                    t!("common.off")
-                },
-                13.,
-                if on { TEAL } else { MUTED },
+            .child(Self::picker(
+                "conflict-mode",
+                mode,
+                [
+                    (ConflictMode::Automatic, t!("conflict.automatic").into()),
+                    (ConflictMode::Safe, t!("conflict.safe").into()),
+                    (ConflictMode::Always, t!("conflict.always").into()),
+                ],
+                Action::ConflictMode,
+                cx,
             ))
-            .child(switch(on));
-        clickable("confirm-conflicts", content, Action::ConfirmConflicts, cx)
     }
 
     fn welcome(&self, cx: &Context<Screen>) -> Div {
@@ -822,7 +839,7 @@ impl Dashboard {
         let count = r
             .peers
             .values()
-            .filter(|(_, _, t)| now().saturating_sub(*t) < 20)
+            .filter(|peer| peer.compatible && now().saturating_sub(peer.seen) < 20)
             .count();
         let mut metrics = vec![(t!("overview.skills"), r.skills.len())];
         if !self.settings.local_only {
@@ -855,16 +872,22 @@ impl Dashboard {
         if r.peers.is_empty() {
             devices = devices.child(label(t!("overview.empty"), 14., MUTED));
         }
-        for (name, ip, seen) in r.peers.values() {
-            let online = now().saturating_sub(*seen) < 20;
+        for peer in r.peers.values() {
+            let online = peer.compatible && now().saturating_sub(peer.seen) < 20;
             devices = devices.child(
                 row()
                     .gap_3()
                     .child(icon("desktop", 20., MUTED))
-                    .child(bold(name.clone(), 14., INK).flex_1().truncate())
-                    .child(label(format!("{ip}    {}", elapsed(*seen)), 13., MUTED))
+                    .child(bold(peer.name.clone(), 14., INK).flex_1().truncate())
+                    .child(label(
+                        format!("{}    {}", peer.ip, elapsed(peer.seen)),
+                        13.,
+                        MUTED,
+                    ))
                     .child(badge(
-                        if online {
+                        if !peer.compatible {
+                            t!("overview.update_required")
+                        } else if online {
                             t!("overview.connected")
                         } else {
                             t!("overview.disconnected")
@@ -981,7 +1004,7 @@ impl Dashboard {
             Page::Preferences => stack()
                 .gap_4()
                 .child(self.language_picker(cx))
-                .child(card().child(self.conflict_switch(cx)))
+                .child(self.conflict_picker(cx))
                 .child(card().child(self.login_switch(cx))),
             Page::Connection if self.settings.local_only => stack()
                 .gap_4()

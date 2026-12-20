@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Blob, SkillConflict, Source, Tree, skill_files, text};
+use crate::model::{Blob, ReviewReason, SkillConflict, Source, Tree, skill_files, text};
 use gpui::{ListAlignment, ListState, Task, list};
 use std::{collections::BTreeSet, path::Path, rc::Rc, sync::Arc};
 
@@ -244,6 +244,22 @@ impl Dashboard {
             cx,
         ));
         let mut panel = panel.child(header);
+        if event.pending.is_some()
+            && let Some(reason) = backup.reason
+        {
+            let detail = match reason {
+                ReviewReason::Concurrent => t!("conflict.reason_concurrent"),
+                ReviewReason::DeleteEdit => t!("conflict.reason_delete_edit"),
+                ReviewReason::Import => t!("conflict.reason_import"),
+                ReviewReason::Older => t!("conflict.reason_older"),
+                ReviewReason::Shorter => t!("conflict.reason_shorter"),
+                ReviewReason::FewerFiles => t!("conflict.reason_fewer"),
+                ReviewReason::Previous => t!("conflict.reason_previous"),
+                ReviewReason::UnknownOrigin => t!("conflict.reason_unknown"),
+                ReviewReason::Divergent => t!("conflict.reason_divergent"),
+            };
+            panel = panel.child(label(detail, 13., MUTED));
+        }
         let Some(review) = review else { return panel };
         if *review.current != skill_files(&self.report.catalog, &event.name) {
             return panel.child(label(t!("error.skill_changed"), 13., 0x993b26));

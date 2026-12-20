@@ -433,11 +433,9 @@ impl Scanner {
                         && !previous.contains_key(&marker)
                         && !previous.keys().any(|p| p.starts_with(&format!("{name}/")))
                     {
-                        // On resume the old marker may be gone. Only an empty
-                        // directory is safe to repopulate without a marker.
-                        if catalog.get(&marker).is_some_and(|v| v.value.is_some())
-                            && fs::read_dir(&path)?.next().is_none()
-                        {
+                        // A concurrent edit can restore a deleted marker on
+                        // this pass. Only repopulate an empty, tracked folder.
+                        if catalog.contains_key(&marker) && fs::read_dir(&path)?.next().is_none() {
                             continue;
                         }
                         scan.skipped.insert(name.to_lowercase());

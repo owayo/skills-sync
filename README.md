@@ -103,6 +103,8 @@ If you already sync locally, open Connections to create a group or paste a join 
 4. Check the folders and exclusions on the second computer, copy the key to its clipboard, and select “Paste join key and join”. If the group numbers match, select “Start syncing”.
 5. Check Sync status → Devices in this group. The other computer should appear as “Connected”. Skills Sync remembers your settings the next time it starts.
 
+If you see **Update required**, make sure both computers run compatible builds. Skills Sync stops before exchanging file lists with a computer that handles conflicts differently, even if both apps show the same version number. Other computers continue syncing.
+
 **Anyone with the key can read, modify, or delete skills, including scripts.** Only add computers you control. If the key leaks, create a new group in Connections and use the new key to rejoin from trusted computers. Switching groups preserves local skills and change history.
 
 ## Usage
@@ -189,22 +191,39 @@ If computers A and B both have a skill named `review`, Skills Sync reconciles ch
 | --- | --- |
 | Both start with identical contents in `review/SKILL.md` | One copy of the same file in each location. |
 | On first sync, only A has `review/guide.md` and only B has `review/checklist.md` | Both files. Each computer receives the file it was missing. |
-| The two copies of `review/SKILL.md` differ on first sync | The conflict rule below picks the initial result. History keeps both complete skills. |
+| The two copies of `review/SKILL.md` differ on first sync | By default, choose between the two complete skills in History. |
 | A edits the introduction of a synced `review/SKILL.md` and B edits an example at the end | Both edits are merged automatically if they share a verified base and the changes do not overlap. |
-| A and B rewrite the same line differently | The conflict rule picks a file. You can choose either complete skill in History. Skills Sync never inserts conflict markers. |
+| A and B rewrite the same line differently | By default, choose either complete skill in History. Skills Sync never inserts conflict markers. |
 | Only A edits a synced file, or B edits it after receiving A’s change | A’s version in the first case, B’s subsequent version in the second. |
 | A edits `review/SKILL.md` and B edits `review/guide.md` | Both edits, since the paths differ. |
 | A deletes a previously synced file | If B left it untouched, the deletion propagates. If B independently edited that file before receiving the deletion, both computers keep the edited version. |
 
 **Line endings** stay local. If UTF-8 text differs only in its use of LF and CRLF, each folder keeps its own copy without a history entry or conflict. Text edits, blank lines, adding or removing a final newline, binary changes, and executable bit changes still sync.
 
-**Adding a sync folder later** keeps the synced version of an existing file. If the added folder contains a different copy at that path, History saves it. New files unique to the added folder still sync.
+**Adding a sync folder later** treats a different copy of an existing file as an initial import. Finding the same content in multiple folders still counts as an import.
 
 **Automatic merging** applies to non-executable UTF-8 `.md`, `.markdown`, and `.txt` files. Each input and the result must fit within 256 KiB and 4,096 lines. Skills Sync compares line changes against a shared base when both versions identify it and a verified copy is available in local History. It treats the front matter of `SKILL.md` as a single unit. History labels replaced inputs “Before auto-merge”.
 
-**Default conflict handling** respects the order of edits, including explicit restores from History. When a file from an initial scan conflicts with one that has revision history, Skills Sync keeps the version with history. You can still select the imported copy in History. When neither copy has priority, such as two different first imports, the greater hexadecimal BLAKE3 content hash wins.
+### Review changes before overwriting a skill
 
-**Settings → Ask before resolving conflicts** is off by default. Turn it on to pause writes and sharing for the entire conflicting skill until you choose a version. Other skills continue syncing and non-overlapping edits can still merge automatically. When either computer requests confirmation, both wait for a decision. Update both apps to use this feature. Pending choices stay at the top of History across restarts and settings changes.
+Choose **Settings → Conflicts and overwrites**. If “Ask before resolving conflicts” was on, the app keeps “Always ask”. Otherwise it starts in Safe mode.
+
+| Mode | Behavior |
+| --- | --- |
+| Automatic | Edits take priority over initial imports. For equally ranked conflicts, the greater hexadecimal BLAKE3 content hash wins. |
+| **Safe (default)** | Review conflicting imports, edits whose order is unclear, and possible rollbacks listed below. An independent edit survives a concurrent deletion. |
+| Always ask | Review everything covered by Safe mode and all remaining conflicts, including edits that overlap with deletions. |
+
+Safe mode also pauses an otherwise ordered edit when any of these conditions apply.
+
+- The file matches an earlier version of the same path in History, ignoring LF and CRLF differences.
+- The source modification time is at least 24 hours earlier than the current version’s.
+- A `SKILL.md` of at least 256 bytes shrinks to half its size or less.
+- A skill loses at least two files and half or more of its file count. Whole-skill deletions follow the separate approval rules below.
+
+Choosing or restoring a version in History counts as a new edit. Every mode pauses overwrites of uncertain origin from older sync records and conflicts where a shared revision has different contents.
+
+**Skills awaiting review stay out of writes and transfers until you choose a version.** The stricter setting applies to conflicts between computers. Other skills keep syncing, and non-overlapping changes can still merge automatically. Pending choices and the reasons for review remain in History across restarts and settings changes.
 
 ### Choose a complete skill after a conflict
 

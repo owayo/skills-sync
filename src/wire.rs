@@ -19,12 +19,15 @@ use tempfile::NamedTempFile;
 use crate::{
     activity::Activity,
     engine::Engine,
-    model::{Blob, Catalog, Exclusions, skill_key, valid_hash, validate},
+    model::{Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
     storage::{marker_name, remove_excluded, seal},
 };
 
 const CHUNK: usize = 60 * 1024;
 const MAX_MESSAGE: usize = 16 << 20;
+// Increment whenever peers could choose different results for the same
+// input. Display versions can be identical across incompatible builds.
+const RECONCILIATION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
@@ -32,13 +35,21 @@ pub struct Hello {
     pub id: String,
     pub digest: String,
     #[serde(default)]
-    pub confirm_conflicts: bool,
+    pub(crate) reconciliation: u32,
+    #[serde(default)]
+    pub conflict_mode: ConflictMode,
     // Absent on older clients. Never advertise excluded names.
     #[serde(default)]
     selective: Option<bool>,
     // Some peers can request markers before deciding which assets to fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) marker_first: Option<bool>,
+}
+
+impl Hello {
+    pub fn compatible(&self) -> bool {
+        self.reconciliation == RECONCILIATION
+    }
 }
 
 pub struct Snapshot {
@@ -74,7 +85,8 @@ impl Snapshot {
                 name,
                 id: engine.ledger.device.clone(),
                 digest,
-                confirm_conflicts: engine.confirm_conflicts,
+                reconciliation: RECONCILIATION,
+                conflict_mode: engine.conflict_mode,
                 selective,
                 marker_first: Some(excluded.has_body_rules()),
             },
@@ -336,14 +348,10 @@ pub fn exchange(
     let mut conn = Connection::open(stream, client, key, active)?;
     // The initiator proves possession of the live session before the responder
     // discloses even the device name.
-    let hello: Hello = if client {
+    if client {
         conn.send_json(&local.hello)?;
-        conn.receive_json()?
-    } else {
-        let hello = conn.receive_json()?;
-        conn.send_json(&local.hello)?;
-        hello
-    };
+    }
+    let hello: Hello = conn.receive_json()?;
     ensure!(
         valid_hash(&hello.id)
             && hello.id != local.hello.id
@@ -352,6 +360,18 @@ pub fn exchange(
         msg("error.device")
     );
     ensure!(valid_hash(&hello.digest), msg("error.digest"));
+    // A legacy initiator starts uploading immediately after our reply.
+    // Close before replying, even for identical digests. Report the
+    // authenticated peer separately from transient connection failures.
+    if !hello.compatible() {
+        return Ok(Update {
+            hello,
+            remote: None,
+        });
+    }
+    if !client {
+        conn.send_json(&local.hello)?;
+    }
     if hello.digest == local.hello.digest {
         return Ok(Update {
             hello,
