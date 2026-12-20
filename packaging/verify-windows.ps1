@@ -24,6 +24,7 @@ try {
         $run = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
         if ($run.ExitCode -ne 0) { throw "Installation failed on pass $pass" }
         if ((Get-FileHash $Binary).Hash -ne (Get-FileHash $app).Hash) { throw 'Wrong binary' }
+        if ((Get-FileHash "$root\LICENSE").Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Wrong license' }
         if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Wrong version' }
         if (-not (Test-Path $link)) { throw 'Missing Start menu shortcut' }
         if (Get-Process -Name 'skills-sync' -ErrorAction SilentlyContinue | Where-Object Path -eq $app) {
@@ -65,6 +66,6 @@ foreach ($size in 16, 32) {
     $icon.Dispose()
 }
 $run = Start-Process -FilePath (Join-Path $root 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
-if ($run.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path $key) -or (Test-Path $link)) {
+if ($run.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path "$root\LICENSE") -or (Test-Path $key) -or (Test-Path $link)) {
     throw 'Uninstall failed'
 }

@@ -45,6 +45,9 @@ jobs:
 
   windows:
     env:
+      MISE_LOCKED: "1"
+      MISE_DISABLE_TOOLS: rust
+      VERSION: ${{ inputs.version }}
       ARCHIVE: skills-sync-${{ inputs.version }}-x86_64-pc-windows-msvc.zip
       SETUP: skills-sync-${{ inputs.version }}-windows-x64-setup.exe
     runs-on: windows-latest
@@ -59,20 +62,26 @@ jobs:
           name: ${{ env.ARCHIVE }}
           path: archives
           skip-decompress: true
-      - name: Install NSIS
-        run: choco install nsis --version=3.13.0 --yes --no-progress
+      - name: Provide unzip for mise when missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue)) {
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\scripts\mise-windows"
+          }
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          minimum_release_age: 14d
+          cache: false
       - name: Build and test per-user installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           Expand-Archive "archives/$env:ARCHIVE" -DestinationPath app
+          if ((Get-FileHash app/LICENSE).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Wrong archive license' }
           $binary = (Resolve-Path app/skills-sync.exe).Path
           $setup = Join-Path $PWD $env:SETUP
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9.]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-          & $compiler /V2 "/DVERSION=$version" "/DBINARY=$binary" "/DOUTPUT=$setup" packaging/windows.nsi
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
-          ./packaging/verify-windows.ps1 -Setup $setup -Binary $binary -Version $version
+          ./packaging/build-windows.ps1 -Binary $binary -Version $env:VERSION
+          ./packaging/verify-windows.ps1 -Setup $setup -Binary $binary -Version $env:VERSION
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ env.SETUP }}

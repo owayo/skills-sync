@@ -26,6 +26,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$stage/AppIcon.icns"
 install -m 644 "$stage/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
+install -m 644 LICENSE "$bundle/Contents/Resources/LICENSE"
 for language in en ja; do
     resources="$bundle/Contents/Resources/$language.lproj"
     mkdir -p "$resources"

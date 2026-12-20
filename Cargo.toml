@@ -3,7 +3,8 @@ name = "skills-sync"
 version = "26.12.106"
 edition = "2024"
 rust-version = "1.100"
-description = "Sync Claude Code and Codex skills between macOS and Windows"
+description = "Sync Claude Code and Codex skills across folders on one computer or between macOS and Windows"
+license = "MIT"
 repository = "https://github.com/owayo/skills-sync"
 publish = false
 

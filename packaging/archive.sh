@@ -10,7 +10,9 @@ case "$target" in
     COPYFILE_DISABLE=1 tar -czf "skills-sync-$version-$target.tar.gz" -C "$release" "Skills Sync.app"
     ;;
   x86_64-pc-windows-msvc)
-    (cd "$release" && 7z a -tzip "../../../skills-sync-$version-$target.zip" skills-sync.exe)
+    archive="skills-sync-$version-$target.zip"
+    7z a -tzip "$archive" LICENSE
+    (cd "$release" && 7z a -tzip "../../../$archive" skills-sync.exe)
     ;;
   *) exit 1 ;;
 esac

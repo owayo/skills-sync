@@ -1,16 +1,16 @@
-# macOS 標準の GNU Make 3.81 と Windows の Git Bash 向け。
+# Compatible with GNU Make 3.81 on macOS and Git Bash on Windows.
 .DEFAULT_GOAL := help
 
 CARGO_FLAGS ?= --locked
 MISE_CANDIDATES ?= $(HOME)/.local/bin/mise /opt/homebrew/bin/mise /usr/local/bin/mise
 NO_MISE_TARGETS := help uninstall verify-sign
 
-# GUI から make を呼ぶ場合も mise.toml のバージョンを使う。
+# Use the pinned tools even when a GUI launches make with a limited PATH.
 ifneq ($(SYSTEM_TOOLS),1)
 MISE ?= $(firstword $(shell command -v mise 2>/dev/null) $(wildcard $(MISE_CANDIDATES)))
 ifeq ($(strip $(MISE)),)
 ifneq ($(filter-out $(NO_MISE_TARGETS),$(MAKECMDGOALS)),)
-$(error mise が見つかりません。MISE=/path/to/mise または SYSTEM_TOOLS=1 を指定してください)
+$(error mise was not found. Set MISE=/path/to/mise or SYSTEM_TOOLS=1 to use tools on PATH)
 endif
 else
 RUN := MISE_ACTIVATE_AGGRESSIVE=1 "$(MISE)" exec --
@@ -31,8 +31,9 @@ help: ## Show this help
 	@echo "Skills Sync   make <target>"
 	@awk -F ':.*## ' '/^[a-zA-Z0-9_-]+:.*?## / {printf "  %-14s%s\n", $$1, $$2}' Makefile
 	@echo ""
-	@echo "初回は make setup。PATH 上のツールを使う場合は SYSTEM_TOOLS=1"
-	@echo "インストール先は INSTALL_DIR で変更できます（現在 $(INSTALL_DIR)）"
+	@echo "Run make setup for the versions in mise.toml or set SYSTEM_TOOLS=1 to use tools on PATH."
+	@echo "Set INSTALL_DIR to change the install location (currently $(INSTALL_DIR))."
+	@echo "Publish a release from GitHub Actions > Release > Run workflow."
 
 setup: ## Install the toolchain (mise) and dependencies
 ifneq ($(RUN),)
@@ -82,7 +83,7 @@ run: install ## Install the release app and launch it
 
 ifneq ($(OS),Windows_NT)
 .PHONY: verify-sign
-verify-sign: ## インストール済みの macOS アプリの署名を検証する
+verify-sign: ## Verify the signature of the installed macOS app
 	$(APP_TASK) verify-sign "$(INSTALL_DIR)"
 endif
 

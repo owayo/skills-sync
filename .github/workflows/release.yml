@@ -16,6 +16,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  MISE_LOCKED: "1"
+  # Only the reusable installer workflow needs NSIS.
+  MISE_DISABLE_TOOLS: "github:tauri-apps/binary-releases"
   CARGO_TERM_COLOR: always
   BINARY_NAME: skills-sync
 

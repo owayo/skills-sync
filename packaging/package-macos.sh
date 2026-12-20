@@ -43,6 +43,7 @@ test -x "$stage/check/app.pkg/Scripts/preinstall"
 test -x "$stage/check/app.pkg/Scripts/stop-app"
 test -x "$stage/check/launch.pkg/Scripts/postinstall"
 codesign --verify --strict --all-architectures "$installed"
+cmp LICENSE "$installed/Contents/Resources/LICENSE"
 test "$(lipo -archs "$installed/Contents/MacOS/skills-sync")" = arm64
 test "$(lipo -archs "$stage/check/app.pkg/Scripts/stop-app")" = arm64
 test "$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")" = "$version"

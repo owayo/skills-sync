@@ -87,6 +87,7 @@ Section "Install"
   !insertmacro CheckClosed install
   SetOutPath "$INSTDIR"
   File /oname=skills-sync.exe "${BINARY}"
+  File "..\LICENSE"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\skills-sync.exe"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${APP}"
@@ -105,6 +106,7 @@ Section "Uninstall"
   Delete "$INSTDIR\skills-sync.exe"
   IfErrors 0 +2
   Abort
+  Delete "$INSTDIR\LICENSE"
   ReadRegStr $0 HKCU "${RUNKEY}" "${ID}"
   ${If} $0 == '"$INSTDIR\skills-sync.exe" --login'
     DeleteRegValue HKCU "${RUNKEY}" "${ID}"

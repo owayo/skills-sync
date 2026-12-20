@@ -24,6 +24,7 @@ old=$(stat -f %i "$executable")
 [[ $(stat -f %i "$HOME"/.Trash/*/"Skills Sync.app/Contents/MacOS/skills-sync") == "$old" ]]
 codesign --verify --strict "$app"
 cmp "$executable" "$source_bundle/Contents/MacOS/skills-sync"
+cmp LICENSE "$app/Contents/Resources/LICENSE"
 [[ -f $agent ]]
 
 # A package installed by an administrator can be read-only inside a writable
