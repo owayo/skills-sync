@@ -1,0 +1,81 @@
+# Development
+
+[Back to README](../README.md) · [日本語](development.ja.md)
+
+Install Xcode Command Line Tools on macOS. On Windows, install the C++ desktop workload in Visual Studio Build Tools, Git Bash and GNU Make. Clone the repository and run the remaining commands from its root.
+
+```bash
+git clone https://github.com/owayo/skills-sync.git
+cd skills-sync
+```
+
+<!-- standard:dev:start -->
+Requires [mise](https://mise.jdx.dev/). Tool versions are pinned in `mise.toml`.
+
+```bash
+make setup   # Install the toolchain (mise) and dependencies
+make ci      # Run the same checks as CI (no changes)
+```
+
+| Command | Description |
+|---|---|
+| `make setup` | Install the toolchain (mise) and dependencies |
+| `make build` | Build a debug binary |
+| `make release` | Build a release binary |
+| `make bundle` | Package the release build as an app |
+| `make dev` | Launch the debug app |
+| `make run` | Install the release app and launch it |
+| `make test` | Run the tests |
+| `make lint` | Run clippy with warnings as errors |
+| `make fmt` | Format the code (rewrites files) |
+| `make fmt-check` | Check the formatting (no changes) |
+| `make check` | Run fmt-check and lint (no changes) |
+| `make ci` | Run the same checks as CI (no changes) |
+| `make install` | Install the release app to INSTALL_DIR |
+| `make uninstall` | Remove the app from INSTALL_DIR |
+| `make clean` | Remove build artifacts |
+
+Run `make` to list every target. Releases are published from GitHub Actions (**Actions → Release → Run workflow**).
+<!-- standard:dev:end -->
+
+## Local installation and testing
+
+Run `make test-install` to test installation, update and removal in a temporary folder. To use the Rust toolchain on your PATH, run `make SYSTEM_TOOLS=1 build`.
+
+`make install`, `make run` and `make dev` prepare the new build before asking the app at the selected destination to quit. They wait for it to exit before replacing it and launch the new build automatically, including on first install.
+
+On macOS, Make installs in `/Applications` by default. If a copy in `~/Applications` is running, quit it before installing. Make leaves that copy in place. To launch the new copy at login, open its settings and turn [Start at login](../README.md#start-at-login) off and back on.
+
+To update a copy installed by an administrator, you need write access to the installation folder. If the existing app is read-only, Make keeps it in the same folder as a hidden backup named `.skills-sync.XXXXXXXX.app` and prints the exact path in the terminal.
+
+Make reuses the existing local signing certificate when available. Set `CODESIGN_IDENTITY` to choose a certificate and run `make verify-sign` to verify the installed app.
+
+On Windows, the default location is `%LOCALAPPDATA%\Programs\Skills Sync`. Choose a separate folder if you already use the Windows installer. On either platform you can set a custom destination, for example `make install INSTALL_DIR="$HOME/Applications"`. Use the same `INSTALL_DIR` when uninstalling.
+
+## Build from source
+
+To build without installing the app, use the Rust version in [mise.toml](../mise.toml). The following command writes the build to `target`.
+
+```bash
+mise exec -- cargo build --release --locked --target-dir target
+```
+
+On Windows, run `target\release\skills-sync.exe`. On macOS, create `Skills Sync.app` next to the executable with the command below. If you changed the Cargo output directory, pass the actual executable path.
+
+```bash
+sh packaging/bundle-macos.sh target/release/skills-sync
+```
+
+You can also run the Desktop builds workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](../packaging/README.md) (Japanese).
+
+## Tests
+
+Set `SKILLS_SYNC_HOME` to the absolute path of a test home directory to isolate sync folders and settings. This also prevents changes to the operating system's login settings. Tests use temporary folders and loopback connections.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo test --release --locked stream_large_file -- --ignored
+cargo test --release --locked benchmark_body_search -- --ignored --nocapture
+```

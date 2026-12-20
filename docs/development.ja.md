@@ -1,0 +1,81 @@
+# 開発
+
+[README に戻る](../README.ja.md) · [English](development.md)
+
+macOS では Xcode Command Line Tools を用意します。Windows では Visual Studio Build Tools の C++ デスクトップ開発環境、Git Bash、GNU Make が必要です。リポジトリを取得し、以降のコマンドはリポジトリ直下で実行します。
+
+```bash
+git clone https://github.com/owayo/skills-sync.git
+cd skills-sync
+```
+
+<!-- standard:dev:start -->
+[mise](https://mise.jdx.dev/) が必要です。ツールの版は `mise.toml` で固定しています。
+
+```bash
+make setup   # ツールチェーン (mise) と依存を取得する
+make ci      # CI と同じ検査 (書き換えない)
+```
+
+| コマンド | 説明 |
+|---|---|
+| `make setup` | ツールチェーン (mise) と依存を取得する |
+| `make build` | デバッグ版をビルドする |
+| `make release` | リリース版をビルドする |
+| `make bundle` | リリース版をアプリにまとめる |
+| `make dev` | デバッグ版のアプリを起動する |
+| `make run` | リリース版のアプリをインストールして起動する |
+| `make test` | テストを実行する |
+| `make lint` | clippy を警告ゼロで通す |
+| `make fmt` | コードを整形する (書き換える) |
+| `make fmt-check` | 整形済みかを確かめる (書き換えない) |
+| `make check` | 整形と静的検査 (書き換えない) |
+| `make ci` | CI と同じ検査 (書き換えない) |
+| `make install` | リリース版のアプリを INSTALL_DIR に入れる |
+| `make uninstall` | INSTALL_DIR からアプリを取り除く |
+| `make clean` | ビルド成果物を消す |
+
+`make` でターゲットの一覧を表示します。リリースは GitHub Actions で行います (**Actions → Release → Run workflow**)。
+<!-- standard:dev:end -->
+
+## ローカルでのインストールとテスト
+
+`make test-install` で、一時フォルダでのインストール、更新、削除を検証できます。PATH 上の Rust を使う場合は `make SYSTEM_TOOLS=1 build` を実行します。
+
+`make install`、`make run`、`make dev` は、新しいビルドの準備ができてから、インストール先で実行中のアプリに終了を要求します。終了を確認したらアプリを入れ替えます。初回も更新時も、インストール後に新しいアプリが起動します。
+
+macOS の既定のインストール先は `/Applications` です。`~/Applications` のアプリが起動中なら、インストール前に終了してください。元のアプリはそのまま残ります。自動起動を引き継ぐには、新しいアプリの設定で「[PC 起動時に開始](../README.ja.md#pc-起動時に開始)」をいったんオフにしてからオンに戻します。
+
+管理者がインストールしたアプリを更新するときは、インストール先のフォルダに書き込み権限が必要です。旧版のアプリ自体に書き込めない場合、旧版は同じフォルダに `.skills-sync.XXXXXXXX.app` という隠しファイルとして残ります。実際の保存先は更新時にターミナルに表示されます。
+
+ローカル署名には、利用できる場合は既存の証明書を再利用します。`CODESIGN_IDENTITY` で証明書を指定でき、`make verify-sign` で署名を確認できます。
+
+Windows のインストール先は `%LOCALAPPDATA%\Programs\Skills Sync` です。配布版がすでにある場合は別のフォルダを選びます。どちらの OS でも `make install INSTALL_DIR="$HOME/Applications"` のように保存先を指定できます。削除時も同じ `INSTALL_DIR` を指定してください。
+
+## ソースからビルド
+
+インストールせずにビルドする場合は、[mise.toml](../mise.toml) に指定した Rust を使います。次のコマンドは `target` に出力します。
+
+```bash
+mise exec -- cargo build --release --locked --target-dir target
+```
+
+Windows では `target\release\skills-sync.exe` を起動します。macOS では次のコマンドで実行ファイルと同じディレクトリに `Skills Sync.app` を作成します。Cargo の出力先を変える場合は、実際のパスを渡してください。
+
+```bash
+sh packaging/bundle-macos.sh target/release/skills-sync
+```
+
+GitHub Actions の 「Desktop builds」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](../packaging/README.md)に検証方法をまとめています。
+
+## テスト
+
+`SKILLS_SYNC_HOME` にテスト専用のホームの絶対パスを指定すると、同期先と設定の保存場所を実環境から分離できます。この間は OS のログイン設定を変更しません。テストは一時フォルダとループバック接続を使います。
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo test --release --locked stream_large_file -- --ignored
+cargo test --release --locked benchmark_body_search -- --ignored --nocapture
+```

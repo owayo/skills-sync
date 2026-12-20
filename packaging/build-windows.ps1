@@ -1,8 +1,10 @@
 param(
+    [Parameter(Mandatory = $true)] [string] $Script,
     [Parameter(Mandatory = $true)] [string] $Binary,
     [string] $Version
 )
 $ErrorActionPreference = 'Stop'
+$scriptPath = (Resolve-Path -LiteralPath $Script).Path
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 Push-Location "$PSScriptRoot/.."
 try {
@@ -23,7 +25,7 @@ try {
     }
 
     $setup = Join-Path $PWD "skills-sync-$packageVersion-windows-x64-setup.exe"
-    & $compiler /V2 "/DVERSION=$packageVersion" "/DBINARY=$binaryPath" "/DOUTPUT=$setup" packaging/windows.nsi
+    & $compiler /V2 "/DVERSION=$packageVersion" "/DBINARY=$binaryPath" "/DOUTPUT=$setup" $scriptPath
     if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
 } finally {
     Pop-Location

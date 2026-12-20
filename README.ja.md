@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
 </p>
 
 <p align="center">
@@ -52,9 +53,7 @@
 ## インストール
 
 <!-- standard:install:start -->
-### GitHub Releases から
-
-[Releases](https://github.com/owayo/skills-sync/releases/latest)から自分の環境の配布ファイルを取得し、同梱の案内に従ってインストールします。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<版>.txt` も添付しています。
+[GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<版>.txt` も添付しています。
 
 | プラットフォーム | ファイル |
 |---|---|
@@ -62,18 +61,6 @@
 | macOS (Apple Silicon) | `skills-sync-<版>-macos-arm64.pkg` |
 | Windows (x86_64) | `skills-sync-<版>-x86_64-pc-windows-msvc.zip` |
 | Windows (x86_64) | `skills-sync-<版>-windows-x64-setup.exe` |
-
-### ソースから
-
-[mise](https://mise.jdx.dev/) が必要です (Rust のツールチェーンは `mise.toml` で固定しています)。
-
-```bash
-git clone https://github.com/owayo/skills-sync.git
-cd skills-sync
-make install
-```
-
-`make install` は macOS では `/Applications` にアプリを入れます。場所を変えるときは `INSTALL_DIR` を指定します (例: `make install INSTALL_DIR="$HOME/Applications"`)。
 <!-- standard:install:end -->
 
 ### インストーラーの設定
@@ -82,13 +69,15 @@ make install
 
 macOS の PKG は `/Applications/Skills Sync.app` に、Windows のインストーラーは `%LOCALAPPDATA%\Programs\Skills Sync` にアプリを入れます。
 
-インストール後すぐに開くには、macOS では「インストールの種類」で「インストール後に Skills Sync を起動」を選び、Windows では完了画面の起動チェックをオンにして終了します。起動中のバージョンはウィンドウのタイトルバーで確認できます。
+インストール後すぐに開くには、macOS では「インストールの種類」で「インストール後に Skills Sync を起動」を選びます。Windows では完了画面で起動のチェックを入れたまま終了してください。起動中のバージョンはウィンドウのタイトルバーで確認できます。
 
-どちらのインストーラーも未署名です。ファイルの SHA-256 は同じリリースの `SHA256SUMS-<version>.txt` と照合できます。Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
+どちらのインストーラーも未署名です。ファイルの SHA-256 は同じリリースの `SHA256SUMS-<版>.txt` と照合できます。Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
 
 Windows ではスタートメニューから起動します。「インストールされているアプリ」から削除しても、同期フォルダと設定、履歴は残ります。
 
-インストーラーを使わずに展開する場合は macOS 用の `.tar.gz` か Windows 用の `.zip` を選びます。リリースがまだない場合は[ソースからビルド](#ソースからビルド)できます。
+アーカイブを使う場合は、macOS では `.tar.gz` を展開して `Skills Sync.app` を、Windows では `.zip` を展開して `skills-sync.exe` を開きます。
+
+ソースからビルドする手順とテスト方法は[開発ガイド](docs/development.ja.md)にまとめています。
 
 ## クイックスタート
 
@@ -109,9 +98,9 @@ Windows ではスタートメニューから起動します。「インストー
 PC 内だけで同期している場合は「接続設定」からグループを作成するか、参加キーを貼り付けます。初めて設定する場合は次の手順で進めます。
 
 1. 1 台目で **同期フォルダ → 追加・変更** を開き、同期先を選びます。たとえば `~/Tools/skills/review/SKILL.md` を共有するなら、選ぶのは `~/Tools/skills` です。
-2. **新しいグループを作成** を押し、グループ番号を確認して **同期を開始** を選びます。
+2. 「新しいグループを作成」を押し、グループ番号を確認して「同期を開始」を選びます。
 3. **同期状況 → 参加キーをコピー** で取得したキーを、信頼できる方法で 2 台目に渡します。
-4. 2 台目でも同期先と除外するスキルを確認します。キーをコピーして **参加キーを貼り付けて参加** を押し、番号が 1 台目と一致したら **同期を開始** を選びます。
+4. 2 台目でも同期先と除外するスキルを確認します。キーをコピーして「参加キーを貼り付けて参加」を押し、番号が 1 台目と一致したら「同期を開始」を選びます。
 5. **同期状況 → グループの PC** に相手が「接続中」と表示されたら準備完了です。設定は次回起動時にも引き継がれます。
 
 **参加キーを持つ人は、スクリプトを含むスキルの読み取り、書き換え、削除ができます。** 自分が管理する PC だけを参加させてください。キーが漏れた場合は「接続設定」で新しいグループを作成し、信頼する PC を新しいキーで参加させます。グループを変更しても、この PC のスキルと変更履歴は残ります。
@@ -182,7 +171,7 @@ PC 内だけで同期している場合は「接続設定」からグループ�
 
 最初に表示するのは、一覧で最終更新日時が最も新しい保存先のコピーです。上部のパスを選ぶと別のコピーに切り替わり、右の「開く」でそのフォルダを開けます。
 
-「原文」で Markdown の記法を確認できます。外部で編集した内容は「更新」で読み直せます。表示は先頭の 256 KiB までです。プレビューで Esc キーを押すと、そのウィンドウだけが閉じます。
+「原文」で Markdown の記法を確認できます。外部で編集した内容は「更新」で読み直せます。表示は先頭の 256 KiB までです。プレビューで `Esc` キーを押すと、そのウィンドウだけが閉じます。
 
 ### 複数のスキルを削除する
 
@@ -219,7 +208,7 @@ PC A と PC B の両方に `review` がある場合、Skills Sync は **相対�
 2. フォルダ名や PC 名とファイル数を見て **変更を確認** を押します。追加・変更・削除の一覧が表示されます。**差分を見る** では、両方が 256 KiB・4,096 行以内の UTF-8 テキストなら、消える行（−）と加わる行（＋）を確認できます。
 3. 同期中に **この版を採用** を押すと、すべての同期先でスキル全体が選んだ版に揃います。**選んだ版にない同期対象ファイルは削除されます。** 採用直前の内容も履歴から選び直せます。
 
-更新前の競合履歴には個別ファイルだけが残っているため、従来の **復元** を使えます。既存の同期先が消えた場合は処理を止めます。一度に 10 ファイル以上かつ全体の 20% を超える削除には承認が必要です。
+競合履歴に個別のファイルだけが残っている場合は **復元** を使えます。既存の同期先が消えた場合は処理を止めます。一度に 10 ファイル以上かつ全体の 20% を超える削除には承認が必要です。
 
 ### トレイから同期を操作する
 
@@ -231,7 +220,7 @@ PC A と PC B の両方に `review` がある場合、Skills Sync は **相対�
 | 一時停止マーク | 同期を一時停止しています。 |
 | 感嘆符 | エラーが発生しているか、削除の承認を待っています。 |
 
-「Skills Sync を開く」で画面に戻ります。同期の設定後は「同期履歴を開く」で「変更履歴」を直接表示できます。同期の一時停止中も利用できます。常駐を終えるには「Skills Sync を終了」を選びます。Mac では画面を開いた状態で ⌘Q でも終了できます。
+「Skills Sync を開く」で画面に戻ります。同期の設定後は「同期履歴を開く」で「変更履歴」を直接表示できます。同期の一時停止中も利用できます。常駐を終えるには「Skills Sync を終了」を選びます。Mac ではウィンドウを開いた状態で `⌘` + `Q` を押しても終了できます。
 
 ### トレイを使わない軽量モード
 
@@ -287,82 +276,8 @@ PC 間の同期には、両方でアプリが起動している必要があり�
 
 履歴が 2,048 件を超えるか、参照するファイルが延べ 10 万件を超えると、最新の履歴を最大 1,024 件残して古い索引を `archive/` に移します。保管データは自動削除されないので、ディスクの空き容量を確認してください。
 
-## 開発
-
-<!-- standard:dev:start -->
-[mise](https://mise.jdx.dev/) が必要です。ツールの版は `mise.toml` で固定しています。
-
-```bash
-make setup   # ツールチェーン (mise) と依存を取得する
-make ci      # CI と同じ検査 (書き換えない)
-```
-
-| コマンド | 説明 |
-|---|---|
-| `make setup` | ツールチェーン (mise) と依存を取得する |
-| `make build` | デバッグ版をビルドする |
-| `make release` | リリース版をビルドする |
-| `make bundle` | リリース版をアプリにまとめる |
-| `make dev` | デバッグ版のアプリを起動する |
-| `make run` | リリース版のアプリをインストールして起動する |
-| `make test` | テストを実行する |
-| `make lint` | clippy を警告ゼロで通す |
-| `make fmt` | コードを整形する (書き換える) |
-| `make fmt-check` | 整形済みかを確かめる (書き換えない) |
-| `make check` | 整形と静的検査 (書き換えない) |
-| `make ci` | CI と同じ検査 (書き換えない) |
-| `make install` | リリース版のアプリを INSTALL_DIR に入れる |
-| `make uninstall` | INSTALL_DIR からアプリを取り除く |
-| `make clean` | ビルド成果物を消す |
-
-`make` でターゲットの一覧を表示します。リリースは GitHub Actions で行います (**Actions → Release → Run workflow**)。
-<!-- standard:dev:end -->
-
-### ローカルでのインストールとテスト
-
-Windows では Git Bash と GNU Make を使います。`make test-install` で、一時フォルダでのインストール、更新、削除を検証できます。PATH 上の Rust を使う場合は `make SYSTEM_TOOLS=1 build` を実行します。
-
-
-`make install`、`make run`、`make dev` は、新しいビルドの準備ができてから、インストール先で実行中のアプリに終了を要求します。終了を確認してから入れ替え、新しいアプリを起動します。初回もインストール後に起動します。
-
-macOS の既定のインストール先は `/Applications` です。`~/Applications` のアプリが起動中なら、インストール前に終了してください。元のアプリはそのまま残ります。自動起動を引き継ぐには、新しいアプリの設定で「[PC 起動時に開始](#pc-起動時に開始)」をいったんオフにしてからオンに戻します。
-
-管理者がインストールしたアプリを更新するときは、インストール先のフォルダに書き込み権限が必要です。旧版のアプリ自体に書き込めない場合、旧版は同じフォルダに `.skills-sync.XXXXXXXX.app` という隠しファイルとして残ります。実際の保存先は更新時にターミナルに表示されます。
-
-ローカル署名には、利用できる場合は既存の証明書を再利用します。`CODESIGN_IDENTITY` で証明書を指定でき、`make verify-sign` で署名を確認できます。
-
-Windows のインストール先は `%LOCALAPPDATA%\Programs\Skills Sync` です。配布版がすでにある場合は別のフォルダを選びます。どちらの OS でも `make install INSTALL_DIR="$HOME/Applications"` のように保存先を指定できます。削除時も同じ `INSTALL_DIR` を指定してください。
-
-### ソースからビルド
-
-Rust のバージョンは [mise.toml](mise.toml) に指定しています。macOS は Xcode Command Line Tools、Windows は Visual Studio Build Tools の C++ デスクトップ開発環境が必要です。以下の例では、リポジトリ直下でビルドし、出力先を `target` に指定します。
-
-```bash
-cargo build --release --locked --target-dir target
-```
-
-Windows では `target\release\skills-sync.exe` を起動します。macOS では次のコマンドで実行ファイルと同じディレクトリに `Skills Sync.app` を作成します。Cargo の出力先を変える場合は、実際のパスを渡してください。
-
-```bash
-sh packaging/bundle-macos.sh target/release/skills-sync
-```
-
-GitHub Actions の 「Desktop builds」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](packaging/README.md)に検証方法をまとめています。
-
-### テスト
-
-`SKILLS_SYNC_HOME` にテスト専用のホームの絶対パスを指定すると、同期先と設定の保存場所を実環境から分離できます。この間は OS のログイン設定を変更しません。テストは一時フォルダとループバック接続を使います。
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo test --release --locked stream_large_file -- --ignored
-cargo test --release --locked benchmark_body_search -- --ignored --nocapture
-```
-
 ## ライセンス
 
 <!-- standard:license:start -->
-ライセンスは明示されていません。
+[MIT](LICENSE)
 <!-- standard:license:end -->

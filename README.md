@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
 </p>
 
 <p align="center">
@@ -52,9 +53,7 @@ The shared key authenticates the group. Skills Sync has no relay server or NAT t
 ## Installation
 
 <!-- standard:install:start -->
-### From GitHub Releases
-
-Download the distribution file for your platform from [Releases](https://github.com/owayo/skills-sync/releases/latest) and follow the included installation instructions. Each release also includes `SHA256SUMS-<version>.txt` for checking the downloads.
+Download the file for your system from **Assets** on the [latest GitHub release](https://github.com/owayo/skills-sync/releases/latest). Open the installer or extract the archive, then launch the app. Each release also includes `SHA256SUMS-<version>.txt` for checking the downloads.
 
 | Platform | Download |
 |---|---|
@@ -62,18 +61,6 @@ Download the distribution file for your platform from [Releases](https://github.
 | macOS (Apple Silicon) | `skills-sync-<version>-macos-arm64.pkg` |
 | Windows (x86_64) | `skills-sync-<version>-x86_64-pc-windows-msvc.zip` |
 | Windows (x86_64) | `skills-sync-<version>-windows-x64-setup.exe` |
-
-### From Source
-
-Requires [mise](https://mise.jdx.dev/) (the Rust toolchain is pinned in `mise.toml`).
-
-```bash
-git clone https://github.com/owayo/skills-sync.git
-cd skills-sync
-make install
-```
-
-`make install` installs the app to `/Applications` on macOS. Set `INSTALL_DIR` to change it (for example `make install INSTALL_DIR="$HOME/Applications"`).
 <!-- standard:install:end -->
 
 ### Installer options
@@ -88,7 +75,9 @@ Both installers are unsigned. You can compare the file's SHA-256 digest with `SH
 
 On Windows, launch Skills Sync from the Start menu. Uninstalling it through Installed apps leaves your skill folders, settings, and history in place.
 
-For a portable copy, extract the macOS `.tar.gz` or Windows `.zip` archive. If no release is available yet, you can [build from source](#build-from-source).
+For a portable copy, extract the `.tar.gz` and open `Skills Sync.app` on macOS, or extract the `.zip` and run `skills-sync.exe` on Windows.
+
+See the [development guide](docs/development.md) to build from source or run the tests.
 
 ## Quickstart
 
@@ -182,7 +171,7 @@ Choose “Preview” on a skill's row to read its `SKILL.md` in a separate windo
 
 The preview starts with the location that has the most recent timestamp in the list. Choose a path at the top to read another copy or click “Open” beside it to open its folder.
 
-Choose “Source” to read the raw Markdown. After an external edit, choose “Refresh” to reload the file. Both views show up to the first 256 KiB. Press Esc in the preview to close just that window.
+Choose “Source” to read the raw Markdown. After an external edit, choose “Refresh” to reload the file. Both views show up to the first 256 KiB. Press `Esc` in the preview to close just that window.
 
 ### Delete multiple skills
 
@@ -219,7 +208,7 @@ If computers A and B both have a skill named `review`, Skills Sync reconciles ch
 2. Find the folder or computer and file count, then select **Review changes** to see additions, changes, and removals. **Compare** shows removed (−) and added (+) lines for UTF-8 text files up to 256 KiB and 4,096 lines on both sides.
 3. With sync enabled, select **Use this version** to apply the entire skill across all destinations. **Synced files absent from that version will be removed.** You can choose the previous state again in History.
 
-Older conflicts saved only individual files and still support **Restore**. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
+If a conflict history entry contains only individual files, use **Restore**. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
 
 ### Use the tray icon
 
@@ -231,7 +220,7 @@ Syncing continues when you close the window. Use the three-layer icon in the mac
 | Pause symbol | Syncing is paused. |
 | Exclamation mark | An error occurred or a deletion needs approval. |
 
-Choose “Open Skills Sync” to reopen the window. Once you’ve set up sync, choose “Open sync history” to go directly to History, even while syncing is paused. Choose “Quit Skills Sync” to exit. On macOS, you can also press ⌘Q while the window is open.
+Choose “Open Skills Sync” to reopen the window. Once you’ve set up sync, choose “Open sync history” to go directly to History, even while syncing is paused. Choose “Quit Skills Sync” to exit. On macOS, you can also press `⌘` + `Q` while the window is open.
 
 ### Run without the tray
 
@@ -287,82 +276,8 @@ Skills Sync stores settings and the group key in plain text in `~/.skills-sync/s
 
 When history exceeds 2,048 entries or 100,000 file references, the app keeps up to 1,024 recent entries in the active index and moves older index entries to `archive/`. Stored data is not deleted automatically. Monitor available disk space.
 
-## Development
-
-<!-- standard:dev:start -->
-Requires [mise](https://mise.jdx.dev/). Tool versions are pinned in `mise.toml`.
-
-```bash
-make setup   # Install the toolchain (mise) and dependencies
-make ci      # Run the same checks as CI (no changes)
-```
-
-| Command | Description |
-|---|---|
-| `make setup` | Install the toolchain (mise) and dependencies |
-| `make build` | Build a debug binary |
-| `make release` | Build a release binary |
-| `make bundle` | Package the release build as an app |
-| `make dev` | Launch the debug app |
-| `make run` | Install the release app and launch it |
-| `make test` | Run the tests |
-| `make lint` | Run clippy with warnings as errors |
-| `make fmt` | Format the code (rewrites files) |
-| `make fmt-check` | Check the formatting (no changes) |
-| `make check` | Run fmt-check and lint (no changes) |
-| `make ci` | Run the same checks as CI (no changes) |
-| `make install` | Install the release app to INSTALL_DIR |
-| `make uninstall` | Remove the app from INSTALL_DIR |
-| `make clean` | Remove build artifacts |
-
-Run `make` to list every target. Releases are published from GitHub Actions (**Actions → Release → Run workflow**).
-<!-- standard:dev:end -->
-
-### Local installation and testing
-
-Use Git Bash and GNU Make on Windows. Run `make test-install` to test installation, update and removal in a temporary folder. To use the Rust toolchain on your PATH, run `make SYSTEM_TOOLS=1 build`.
-
-
-`make install`, `make run` and `make dev` prepare the new build before asking the app at the selected destination to quit. They wait for it to exit before replacing it and launch the new build automatically, including on first install.
-
-On macOS, Make installs in `/Applications` by default. If a copy in `~/Applications` is running, quit it before installing. Make leaves that copy in place. To launch the new copy at login, open its settings and turn [Start at login](#start-at-login) off and back on.
-
-To update a copy installed by an administrator, you need write access to the installation folder. If the existing app is read-only, Make keeps it in the same folder as a hidden backup named `.skills-sync.XXXXXXXX.app` and prints the exact path in the terminal.
-
-Make reuses the existing local signing certificate when available. Set `CODESIGN_IDENTITY` to choose a certificate and run `make verify-sign` to verify the installed app.
-
-On Windows, the default location is `%LOCALAPPDATA%\Programs\Skills Sync`. Choose a separate folder if you already use the Windows installer. On either platform you can set a custom destination, for example `make install INSTALL_DIR="$HOME/Applications"`. Use the same `INSTALL_DIR` when uninstalling.
-
-### Build from source
-
-Use the Rust version in [mise.toml](mise.toml). On macOS, install Xcode Command Line Tools. On Windows, install Visual Studio Build Tools with the C++ desktop workload. Run these commands from the repository root to build into `target`.
-
-```bash
-cargo build --release --locked --target-dir target
-```
-
-On Windows, run `target\release\skills-sync.exe`. On macOS, create `Skills Sync.app` next to the executable with the command below. If you changed the Cargo output directory, pass the actual executable path.
-
-```bash
-sh packaging/bundle-macos.sh target/release/skills-sync
-```
-
-You can also run the Desktop builds workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](packaging/README.md) (Japanese).
-
-### Tests
-
-Set `SKILLS_SYNC_HOME` to the absolute path of a test home directory to isolate sync folders and settings. This also prevents changes to the operating system's login settings. Tests use temporary folders and loopback connections.
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo test --release --locked stream_large_file -- --ignored
-cargo test --release --locked benchmark_body_search -- --ignored --nocapture
-```
-
 ## License
 
 <!-- standard:license:start -->
-No license is specified.
+[MIT](LICENSE)
 <!-- standard:license:end -->

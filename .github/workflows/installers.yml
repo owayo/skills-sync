@@ -34,6 +34,7 @@ jobs:
           set -euo pipefail
           mkdir app
           tar -xzf "archives/$ARCHIVE" -C app
+          cmp LICENSE "app/Skills Sync.app/Contents/Resources/LICENSE"
           sh packaging/package-macos.sh "app/Skills Sync.app/Contents/MacOS/skills-sync" "$PACKAGE"
       - name: Test launch and update with the macOS installer
         run: bash packaging/verify-macos.sh "$PACKAGE"
@@ -80,7 +81,7 @@ jobs:
           if ((Get-FileHash app/LICENSE).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Wrong archive license' }
           $binary = (Resolve-Path app/skills-sync.exe).Path
           $setup = Join-Path $PWD $env:SETUP
-          ./packaging/build-windows.ps1 -Binary $binary -Version $env:VERSION
+          ./packaging/build-windows.ps1 -Script packaging/windows.nsi -Binary $binary -Version $env:VERSION
           ./packaging/verify-windows.ps1 -Setup $setup -Binary $binary -Version $env:VERSION
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
