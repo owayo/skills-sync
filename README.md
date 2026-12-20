@@ -196,16 +196,20 @@ If computers A and B both have a skill named `review`, Skills Sync reconciles ch
 | A edits `review/SKILL.md` and B edits `review/guide.md` | Both edits, since the paths differ. |
 | A deletes a previously synced file | If B left it untouched, the deletion propagates. If B independently edited that file before receiving the deletion, both computers keep the edited version. |
 
+**Line endings** stay local. If UTF-8 text differs only in its use of LF and CRLF, each folder keeps its own copy without a history entry or conflict. Text edits, blank lines, adding or removing a final newline, binary changes, and executable bit changes still sync.
+
 **Adding a sync folder later** keeps the synced version of an existing file. If the added folder contains a different copy at that path, History saves it. New files unique to the added folder still sync.
 
 **Automatic merging** applies to non-executable UTF-8 `.md`, `.markdown`, and `.txt` files. Each input and the result must fit within 256 KiB and 4,096 lines. Skills Sync compares line changes against a shared base when both versions identify it and a verified copy is available in local History. It treats the front matter of `SKILL.md` as a single unit. History labels replaced inputs “Before auto-merge”.
 
-**The conflict rule** applies to scripts, binary files, overlapping changes, and cases where Skills Sync cannot verify a common base, such as edits from older app versions. For two independent copies, the lexicographically greater hexadecimal BLAKE3 content hash wins. Computer clocks and connection order have no priority.
+**Default conflict handling** respects the order of edits, including explicit restores from History. When a file from an initial scan conflicts with one that has revision history, Skills Sync keeps the version with history. You can still select the imported copy in History. When neither copy has priority, such as two different first imports, the greater hexadecimal BLAKE3 content hash wins.
+
+**Settings → Ask before resolving conflicts** is off by default. Turn it on to pause writes and sharing for the entire conflicting skill until you choose a version. Other skills continue syncing and non-overlapping edits can still merge automatically. When either computer requests confirmation, both wait for a decision. Update both apps to use this feature. Pending choices stay at the top of History across restarts and settings changes.
 
 ### Choose a complete skill after a conflict
 
 1. Choose **Show conflicts only** on the overview or in History. Select **Choose version** for the skill. All conflicts for that skill in one sync appear together.
-2. Find the folder or computer and file count, then select **Review changes** to see additions, changes, and removals. **Compare** shows removed (−) and added (+) lines for UTF-8 text files up to 256 KiB and 4,096 lines on both sides.
+2. Find the folder or computer and file count, then select **Review changes** to see additions, changes, and removals. Compare the last modification time of each skill with the times of individual files. A warning appears if you select an older file. These times come from the source computers. Clock differences and file copies can affect them, so they never decide which version wins. **Compare** shows removed (−) and added (+) lines for UTF-8 text files up to 256 KiB and 4,096 lines on both sides.
 3. With sync enabled, select **Use this version** to apply the entire skill across all destinations. **Synced files absent from that version will be removed.** You can choose the previous state again in History.
 
 If a conflict history entry contains only individual files, use **Restore**. Syncing stops if a previously configured folder disappears. Deleting at least 10 files and more than 20% of all files in one batch requires approval.
@@ -218,7 +222,7 @@ Syncing continues when you close the window. Use the three-layer icon in the mac
 | --- | --- |
 | Layers light up from top to bottom | The app is applying changes or exchanging updates. Even a short transfer shows one full cycle. Routine checks with no changes leave the icon still. |
 | Pause symbol | Syncing is paused. |
-| Exclamation mark | An error occurred or a deletion needs approval. |
+| Exclamation mark | An error occurred, a conflict needs review, or a deletion needs approval. |
 
 Choose “Open Skills Sync” to reopen the window. Once you’ve set up sync, choose “Open sync history” to go directly to History, even while syncing is paused. Choose “Quit Skills Sync” to exit. On macOS, you can also press `⌘` + `Q` while the window is open.
 
