@@ -1,6 +1,6 @@
 [package]
 name = "skills-sync"
-version = "26.12.106"
+version = "26.12.107"
 edition = "2024"
 rust-version = "1.100"
 description = "Sync Claude Code and Codex skills across folders on one computer or between macOS and Windows"
