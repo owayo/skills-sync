@@ -2,6 +2,8 @@
 
 [Back to README](../README.md) · [日本語](development.ja.md)
 
+Skills Sync is built with Rust and GPUI.
+
 Install Xcode Command Line Tools on macOS. On Windows, install the C++ desktop workload in Visual Studio Build Tools, Git Bash and GNU Make. Clone the repository and run the remaining commands from its root.
 
 ```bash
@@ -44,7 +46,7 @@ Run `make test-install` to test installation, update and removal in a temporary 
 
 `make install`, `make run` and `make dev` prepare the new build before asking the app at the selected destination to quit. They wait for it to exit before replacing it and launch the new build automatically, including on first install.
 
-On macOS, Make installs in `/Applications` by default. If a copy in `~/Applications` is running, quit it before installing. Make leaves that copy in place. To launch the new copy at login, open its settings and turn [Start at login](../README.md#start-at-login) off and back on.
+On macOS, Make installs in `/Applications` by default. If a copy in `~/Applications` is running, quit it before installing. Make leaves that copy in place. To launch the new copy at login, open its settings and turn [Start at login](configuration.md#start-at-login) off and back on.
 
 To update a copy installed by an administrator, you need write access to the installation folder. If the existing app is read-only, Make keeps it in the same folder as a hidden backup named `.skills-sync.XXXXXXXX.app` and prints the exact path in the terminal.
 

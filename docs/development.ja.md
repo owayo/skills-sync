@@ -2,6 +2,8 @@
 
 [README に戻る](../README.ja.md) · [English](development.md)
 
+Skills Sync は Rust と GPUI で作られています。
+
 macOS では Xcode Command Line Tools を用意します。Windows では Visual Studio Build Tools の C++ デスクトップ開発環境、Git Bash、GNU Make が必要です。リポジトリを取得し、以降のコマンドはリポジトリ直下で実行します。
 
 ```bash
@@ -44,7 +46,7 @@ make ci      # CI と同じ検査 (書き換えない)
 
 `make install`、`make run`、`make dev` は、新しいビルドの準備ができてから、インストール先で実行中のアプリに終了を要求します。終了を確認したらアプリを入れ替えます。初回も更新時も、インストール後に新しいアプリが起動します。
 
-macOS の既定のインストール先は `/Applications` です。`~/Applications` のアプリが起動中なら、インストール前に終了してください。元のアプリはそのまま残ります。自動起動を引き継ぐには、新しいアプリの設定で「[PC 起動時に開始](../README.ja.md#pc-起動時に開始)」をいったんオフにしてからオンに戻します。
+macOS の既定のインストール先は `/Applications` です。`~/Applications` のアプリが起動中なら、インストール前に終了してください。元のアプリはそのまま残ります。自動起動を引き継ぐには、新しいアプリの設定で「[PC 起動時に開始](configuration.ja.md#pc-起動時に開始)」をいったんオフにしてからオンに戻します。
 
 管理者がインストールしたアプリを更新するときは、インストール先のフォルダに書き込み権限が必要です。旧版のアプリ自体に書き込めない場合、旧版は同じフォルダに `.skills-sync.XXXXXXXX.app` という隠しファイルとして残ります。実際の保存先は更新時にターミナルに表示されます。
 
