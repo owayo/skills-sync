@@ -1,0 +1,5 @@
+min_version = "2026.11.15"
+
+[tools]
+rust = { version = "1.100.1", profile = "minimal", components = ["rustfmt", "clippy"] }
+"github:tauri-apps/binary-releases" = { version = "nsis-3.13", os = ["windows"] }

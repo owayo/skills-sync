@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="240" height="72" viewBox="-120 -36 240 72"
+     fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="computer">
+      <g stroke="#d1def1" stroke-width="2.5">
+        <rect x="-38" y="-29" width="76" height="52" rx="5.5" fill="#203558"/>
+        <path d="M0 23v10 M-14 33h28"/>
+      </g>
+      <g transform="translate(0 -3)" stroke="#68ebc2" stroke-width="2.1">
+        <path d="M-16 -7L0 -15 16 -7 0 1Z" fill="#68ebc2" fill-opacity=".25"/>
+        <path d="M-16 0L0 8 16 0M-16 7L0 15 16 7"/>
+      </g>
+    </g>
+  </defs>
+  <use xlink:href="#computer" x="-78"/>
+  <path d="M-18 -6H18L11 -13M18 6H-18L-11 13" stroke="#68ebc2" stroke-width="2.55"/>
+  <use xlink:href="#computer" x="78"/>
+</svg>
