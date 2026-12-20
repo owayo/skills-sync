@@ -1,0 +1,89 @@
+name: Desktop builds
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          minimum_release_age: 14d
+          cache: false
+      - id: version
+        run: |
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: make setup
+      - run: make ci
+      - run: make test-install
+
+  build:
+    needs: quality
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    env:
+      VERSION: ${{ needs.quality.outputs.version }}
+      TAR_GZ: skills-sync-${{ needs.quality.outputs.version }}-${{ matrix.target }}.tar.gz
+      ZIP: skills-sync-${{ needs.quality.outputs.version }}-${{ matrix.target }}.zip
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          minimum_release_age: 14d
+          cache: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Test native build
+        run: cargo test --release --locked --target ${{ matrix.target }}
+      - name: Test local Windows install and update
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/local-windows.ps1 -Action test-install -ExecutablePath "target/${{ matrix.target }}/release/skills-sync.exe"
+      - name: Archive portable app
+        shell: bash
+        run: bash packaging/archive.sh "${{ matrix.target }}" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.os == 'Windows' && env.ZIP || env.TAR_GZ }}
+          archive: false
+          if-no-files-found: error
+
+  installers:
+    needs: [quality, build]
+    uses: ./.github/workflows/installers.yml
+    with:
+      version: ${{ needs.quality.outputs.version }}
+      revision: ${{ github.sha }}

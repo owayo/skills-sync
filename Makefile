@@ -1,0 +1,90 @@
+# macOS 標準の GNU Make 3.81 と Windows の Git Bash 向け。
+.DEFAULT_GOAL := help
+
+CARGO_FLAGS ?= --locked
+MISE_CANDIDATES ?= $(HOME)/.local/bin/mise /opt/homebrew/bin/mise /usr/local/bin/mise
+NO_MISE_TARGETS := help uninstall verify-sign
+
+# GUI から make を呼ぶ場合も mise.toml のバージョンを使う。
+ifneq ($(SYSTEM_TOOLS),1)
+MISE ?= $(firstword $(shell command -v mise 2>/dev/null) $(wildcard $(MISE_CANDIDATES)))
+ifeq ($(strip $(MISE)),)
+ifneq ($(filter-out $(NO_MISE_TARGETS),$(MAKECMDGOALS)),)
+$(error mise が見つかりません。MISE=/path/to/mise または SYSTEM_TOOLS=1 を指定してください)
+endif
+else
+RUN := MISE_ACTIVATE_AGGRESSIVE=1 "$(MISE)" exec --
+endif
+endif
+
+ifeq ($(OS),Windows_NT)
+INSTALL_DIR ?= $(LOCALAPPDATA)/Programs/Skills Sync
+APP_TASK := powershell.exe -NoProfile -NonInteractive -File packaging/local-windows.ps1
+else
+INSTALL_DIR ?= /Applications
+APP_TASK := bash packaging/local-macos.sh
+endif
+
+.PHONY: help setup build release bundle dev fmt fmt-check lint check test ci test-install install uninstall run clean
+
+help: ## Show this help
+	@echo "Skills Sync   make <target>"
+	@awk -F ':.*## ' '/^[a-zA-Z0-9_-]+:.*?## / {printf "  %-14s%s\n", $$1, $$2}' Makefile
+	@echo ""
+	@echo "初回は make setup。PATH 上のツールを使う場合は SYSTEM_TOOLS=1"
+	@echo "インストール先は INSTALL_DIR で変更できます（現在 $(INSTALL_DIR)）"
+
+setup: ## Install the toolchain (mise) and dependencies
+ifneq ($(RUN),)
+	"$(MISE)" install
+endif
+	$(RUN) cargo fetch $(CARGO_FLAGS)
+
+build: ## Build a debug binary
+	$(RUN) cargo build $(CARGO_FLAGS)
+
+release: ## Build a release binary
+	$(RUN) cargo build --release $(CARGO_FLAGS)
+
+bundle: release ## Package the release build as an app
+	$(RUN) $(APP_TASK) bundle "$(INSTALL_DIR)" release
+
+dev: build ## Launch the debug app
+	$(RUN) $(APP_TASK) bundle "$(INSTALL_DIR)" debug
+	$(RUN) $(APP_TASK) install "$(INSTALL_DIR)" debug
+
+fmt: ## Format the code (rewrites files)
+	$(RUN) cargo fmt --all
+
+fmt-check: ## Check the formatting (no changes)
+	$(RUN) cargo fmt --all -- --check
+
+lint: ## Run clippy with warnings as errors
+	$(RUN) cargo clippy $(CARGO_FLAGS) --all-targets -- -D warnings
+
+check: fmt-check lint ## Run fmt-check and lint (no changes)
+
+test: ## Run the tests
+	$(RUN) cargo test $(CARGO_FLAGS)
+
+ci: check test ## Run the same checks as CI (no changes)
+
+test-install: build ## Test install, update and removal in a temporary folder
+	$(RUN) $(APP_TASK) test-install "$(INSTALL_DIR)" debug
+
+install: bundle ## Install the release app to INSTALL_DIR
+	$(RUN) $(APP_TASK) install "$(INSTALL_DIR)" release
+
+uninstall: ## Remove the app from INSTALL_DIR
+	$(APP_TASK) uninstall "$(INSTALL_DIR)"
+
+run: install ## Install the release app and launch it
+
+ifneq ($(OS),Windows_NT)
+.PHONY: verify-sign
+verify-sign: ## インストール済みの macOS アプリの署名を検証する
+	$(APP_TASK) verify-sign "$(INSTALL_DIR)"
+endif
+
+clean: ## Remove build artifacts
+	$(RUN) cargo clean

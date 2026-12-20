@@ -1,0 +1,254 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (preview the version without publishing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARY_NAME: skills-sync
+
+jobs:
+  prepare-release:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - name: Check the branch
+        if: ${{ !inputs.dry_run }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::Run the release from ${DEFAULT_BRANCH} (this run is on ${GITHUB_REF})"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          minimum_release_age: 14d
+          cache: false
+
+      - name: Bump the version
+        id: bump
+        run: |
+          set -euo pipefail
+          YEAR=$(TZ=Asia/Tokyo date +%y)
+          MONTH=$(TZ=Asia/Tokyo date +%-m)
+          CURRENT=$(awk -F '"' '/^version = /{ print $2; exit }' Cargo.toml)
+
+          COUNTER=100
+          if [[ "${CURRENT}" =~ ^([0-9]{2,4})\.([0-9]{1,2})\.([0-9]+)$ ]]; then
+            if [ "${BASH_REMATCH[1]#20}" = "${YEAR}" ] && [ "${BASH_REMATCH[2]}" = "${MONTH}" ]; then
+              COUNTER=$((BASH_REMATCH[3] + 1))
+            fi
+          fi
+          VERSION="${YEAR}.${MONTH}.${COUNTER}"
+          TAG="v${VERSION}"
+          echo "Next version: ${VERSION}"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "::error::Tag ${TAG} already exists. Check the version in Cargo.toml against the existing tags"
+            exit 1
+          else
+            result=$?
+            if [ "$result" -ne 2 ]; then exit "$result"; fi
+          fi
+
+          sed -i "0,/^version = \"[^\"]*\"/s//version = \"${VERSION}\"/" Cargo.toml
+          test "$(awk -F '"' '/^version = /{ print $2; exit }' Cargo.toml)" = "${VERSION}"
+          cargo update --workspace
+          git diff --stat
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "${TAG}" -m "${TAG}"
+          git push --atomic origin "HEAD:refs/heads/${DEFAULT_BRANCH}" "refs/tags/${TAG}"
+
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          echo "Dry run: would release ${TAG} (no commit, tag or release)"
+          git diff -- Cargo.toml Cargo.lock
+
+  build:
+    needs: prepare-release
+    if: ${{ !inputs.dry_run }}
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+      TAR_GZ: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.target }}.tar.gz
+      ZIP: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.target }}.zip
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare-release.outputs.tag }}
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          minimum_release_age: 14d
+          cache: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Test native build
+        run: cargo test --release --locked --target ${{ matrix.target }}
+      - name: Archive portable app
+        shell: bash
+        run: bash packaging/archive.sh "${{ matrix.target }}" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.os == 'Windows' && env.ZIP || env.TAR_GZ }}
+          archive: false
+          if-no-files-found: error
+
+  installers:
+    needs: [prepare-release, build]
+    uses: ./.github/workflows/installers.yml
+    with:
+      version: ${{ needs.prepare-release.outputs.version }}
+      revision: ${{ needs.prepare-release.outputs.tag }}
+
+  release:
+    needs: [prepare-release, build, installers]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+    outputs:
+      assets: ${{ steps.files.outputs.assets }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          pattern: skills-sync-*
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Verify assets and write SHA256SUMS
+        id: files
+        run: |
+          set -euo pipefail
+          cd release
+          expected=(
+            "skills-sync-${VERSION}-macos-arm64.pkg"
+            "skills-sync-${VERSION}-windows-x64-setup.exe"
+            "skills-sync-${VERSION}-aarch64-apple-darwin.tar.gz"
+            "skills-sync-${VERSION}-x86_64-pc-windows-msvc.zip"
+          )
+          shopt -s nullglob dotglob
+          files=(*)
+          test "${#files[@]}" -eq "${#expected[@]}"
+          for f in "${expected[@]}"; do
+            [[ -f "$f" && ! -L "$f" && -s "$f" ]] || { echo "::error::Missing or invalid asset $f"; exit 1; }
+          done
+          sha256sum -- "${files[@]}" > "SHA256SUMS-${VERSION}.txt"
+          sha256sum --check "SHA256SUMS-${VERSION}.txt"
+          echo "assets=${files[*]} SHA256SUMS-${VERSION}.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Publish installers and archives
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: ${{ needs.prepare-release.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*
+          body: |
+            更新時はインストーラーが起動中の Skills Sync を終了します。インストール後に開く場合は、macOS は「インストールの種類」、Windows は完了画面で起動を選んでください。
+
+            **macOS** では `skills-sync-${{ env.VERSION }}-macos-arm64.pkg` を使います。Apple Silicon 専用です。パッケージは未署名で、Apple の公証も受けていません。macOS が開く操作を制限する場合があります。[Apple の案内](https://support.apple.com/ja-jp/102445)を確認してください。
+
+            **Windows x64** では `skills-sync-${{ env.VERSION }}-windows-x64-setup.exe` を使います。現在のユーザー用にインストールします。インストーラーは未署名です。
+
+            都度展開して使う場合は、macOS 用の `.tar.gz` または Windows 用の `.zip` を選んでください。ファイルの SHA-256 は `SHA256SUMS-${{ env.VERSION }}.txt` に記載しています。
+
+      - name: Verify published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets > "${RUNNER_TEMP}/assets.json"
+          find release -type f -printf '%f %s uploaded\n' | LC_ALL=C sort > "${RUNNER_TEMP}/expected.txt"
+          jq -r '.assets[] | "\(.name) \(.size) \(.state)"' "${RUNNER_TEMP}/assets.json" | LC_ALL=C sort > "${RUNNER_TEMP}/published.txt"
+          if ! diff -u "${RUNNER_TEMP}/expected.txt" "${RUNNER_TEMP}/published.txt"; then
+            echo "::error::The published assets differ from the files in release/"
+            exit 1
+          fi
+          jq -r '.assets[] | select(.digest != null) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' "${RUNNER_TEMP}/assets.json" > "${RUNNER_TEMP}/published.sha256"
+          if [ -s "${RUNNER_TEMP}/published.sha256" ]; then
+            (cd release && sha256sum --check --strict --quiet "${RUNNER_TEMP}/published.sha256")
+          else
+            echo "::warning::GitHub returned no asset digests; skipped the SHA-256 comparison"
+          fi
+
+  release-summary:
+    if: ${{ !cancelled() }}
+    needs: [prepare-release, build, installers, release]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
+      ASSETS: ${{ needs.release.outputs.assets }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      PREPARE: ${{ needs.prepare-release.result }}
+      BUILD: ${{ needs.build.result }}
+      INSTALLERS: ${{ needs.installers.result }}
+      RELEASE: ${{ needs.release.result }}
+    steps:
+      - name: Report the result
+        run: |
+          {
+            echo "## Skills Sync $TAG"
+            echo "Dry run — $DRY_RUN"
+            echo ""
+            echo "Prepare — $PREPARE / Build — $BUILD / Installers — $INSTALLERS / Release — $RELEASE"
+            echo ""
+            if [ "$RELEASE" = success ]; then
+              echo "[GitHub Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/$TAG)"
+              echo ""
+              for file in $ASSETS; do echo "- $file"; done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
