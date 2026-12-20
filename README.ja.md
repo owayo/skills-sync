@@ -53,14 +53,14 @@
 ## インストール
 
 <!-- standard:install:start -->
-[GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<版>.txt` も添付しています。
+[GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<バージョン>.txt` も添付しています。
 
 | プラットフォーム | ファイル |
 |---|---|
-| macOS (Apple Silicon) | `skills-sync-<版>-aarch64-apple-darwin.tar.gz` |
-| macOS (Apple Silicon) | `skills-sync-<版>-macos-arm64.pkg` |
-| Windows (x86_64) | `skills-sync-<版>-x86_64-pc-windows-msvc.zip` |
-| Windows (x86_64) | `skills-sync-<版>-windows-x64-setup.exe` |
+| macOS (Apple Silicon) | `skills-sync-<バージョン>-aarch64-apple-darwin.tar.gz` |
+| macOS (Apple Silicon) | `skills-sync-<バージョン>-macos-arm64.pkg` |
+| Windows (x86_64) | `skills-sync-<バージョン>-x86_64-pc-windows-msvc.zip` |
+| Windows (x86_64) | `skills-sync-<バージョン>-windows-x64-setup.exe` |
 <!-- standard:install:end -->
 
 ### インストーラーの設定
@@ -71,7 +71,7 @@ macOS の PKG は `/Applications/Skills Sync.app` に、Windows のインスト�
 
 インストール後すぐに開くには、macOS では「インストールの種類」で「インストール後に Skills Sync を起動」を選びます。Windows では完了画面で起動のチェックを入れたまま終了してください。起動中のバージョンはウィンドウのタイトルバーで確認できます。
 
-どちらのインストーラーも未署名です。ファイルの SHA-256 は同じリリースの `SHA256SUMS-<版>.txt` と照合できます。Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
+どちらのインストーラーも未署名です。ファイルの SHA-256 は同じリリースの `SHA256SUMS-<バージョン>.txt` と照合できます。Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
 
 Windows ではスタートメニューから起動します。「インストールされているアプリ」から削除しても、同期フォルダと設定、履歴は残ります。
 
@@ -247,25 +247,7 @@ PC A と PC B の両方に `review` がある場合、Skills Sync は **相対�
 
 ### トレイを使わない軽量モード
 
-画面から一度同期を開始し、一時停止せずにアプリを終了してください。実行ファイルに `--headless` を付けて起動すると、ウィンドウとトレイアイコンを表示せずに保存済みの設定で同期します。
-
-停止するには、別のターミナルで同じ実行ファイルに `--stop` を付けて実行します。このコマンドでトレイ常駐中のアプリも終了できます。
-
-以下はインストーラーで導入した場合の例です。手元でビルドした場合は、`target/release` 以下にある実行ファイルのパスに置き換えてください。
-
-```bash
-# macOS
-"/Applications/Skills Sync.app/Contents/MacOS/skills-sync" --headless
-"/Applications/Skills Sync.app/Contents/MacOS/skills-sync" --stop
-```
-
-```powershell
-# Windows
-& "$env:LOCALAPPDATA\Programs\Skills Sync\skills-sync.exe" --headless
-& "$env:LOCALAPPDATA\Programs\Skills Sync\skills-sync.exe" --stop
-```
-
-軽量モードでフォルダの確認や削除の承認が必要になると処理を終了します。画面から再度起動して内容を確認してください。
+`--headless` で起動すると、ウィンドウやトレイアイコンを表示せずに保存済みの設定で同期します。終了には `--stop` を使います。[macOS と Windows の実行例](docs/headless.ja.md)を確認してください。
 
 ## 設定
 
