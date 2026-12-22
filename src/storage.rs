@@ -11,7 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::model::{Blob, Catalog, Exclusions, Ledger, Tree, skill_key, valid_hash};
+use crate::model::{Blob, Catalog, Exclusions, Ledger, Tree, skill_key, skill_range, valid_hash};
 
 pub mod management;
 
@@ -429,12 +429,9 @@ impl Scanner {
                         continue;
                     }
                     let marker = format!("{name}/SKILL.md");
-                    if !has_marker(&path)?
-                        && !previous.contains_key(&marker)
-                        && !previous.keys().any(|p| p.starts_with(&format!("{name}/")))
-                    {
-                        // A concurrent edit can restore a deleted marker on
-                        // this pass. Only repopulate an empty, tracked folder.
+                    // SKILL.md が消えても、前回記録した補助ファイルの変更は追跡する。
+                    if !has_marker(&path)? && previous.range(skill_range(&name)).next().is_none() {
+                        // 同時編集で SKILL.md が復活しても、空の追跡済みフォルダにだけ書き戻す。
                         if catalog.contains_key(&marker) && fs::read_dir(&path)?.next().is_none() {
                             continue;
                         }
@@ -459,8 +456,7 @@ impl Scanner {
                 if let Some(name) = marker_name(&relative)
                     && self.excluded.checks_body(name)
                 {
-                    // A marker may have appeared or changed since the rule pass.
-                    // Retry the scan instead of publishing an unchecked version.
+                    // ルール判定後に追加・変更された本文は配信せず、次のスキャンで再判定する。
                     let modified = meta.modified()?;
                     ensure!(
                         self.bodies.0.get(&path) == Some(&(modified, meta.len(), None)),

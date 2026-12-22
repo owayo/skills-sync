@@ -155,20 +155,21 @@ impl SkillConflict {
     }
 }
 
+// パスの辞書順では '/' の次が '0' なので、同じスキルの全階層を半開区間で取り出せる。
+pub fn skill_range(name: &str) -> std::ops::Range<String> {
+    format!("{name}/")..format!("{name}0")
+}
+
 pub fn skill_times(catalog: &Catalog, name: &str) -> BTreeMap<String, u64> {
-    let prefix = format!("{name}/");
     catalog
-        .range(prefix.clone()..)
-        .take_while(|(p, _)| p.starts_with(&prefix))
+        .range(skill_range(name))
         .filter_map(|(p, v)| Some((p.clone(), v.modified?)))
         .collect()
 }
 
 pub fn skill_files(catalog: &Catalog, name: &str) -> Tree {
-    let prefix = format!("{name}/");
     catalog
-        .range(prefix.clone()..)
-        .take_while(|(path, _)| path.starts_with(&prefix))
+        .range(skill_range(name))
         .filter_map(|(path, v)| Some((path.clone(), v.value.clone()?)))
         .collect()
 }

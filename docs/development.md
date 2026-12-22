@@ -78,4 +78,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo test --release --locked stream_large_file -- --ignored
 cargo test --release --locked benchmark_body_search -- --ignored --nocapture
+cargo test --release --locked benchmark_unmanaged_folders -- --ignored --nocapture
 ```
+
+The folder benchmark scans one skill with either 0 or 128 unrelated folders. It varies the previous scan's file count (0 or 8,192) without creating those files on disk. Each case prints seven timings in microseconds after a warm-up scan.

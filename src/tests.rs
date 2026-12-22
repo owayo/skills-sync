@@ -1177,6 +1177,62 @@ fn unrelated_folder_is_never_imported_on_a_later_pass() {
 }
 
 #[test]
+fn markerless_folders_only_keep_tracking_their_own_files() {
+    let mut pc = Pc::new();
+    pc.write(0, "review0/SKILL.md", "skill");
+    pc.write(0, "review0/sub/notes.md", "first");
+    pc.scan();
+    pc.write(0, "review/private.md", "unmanaged");
+    fs::remove_file(pc.roots[0].join("review0/SKILL.md")).unwrap();
+    pc.scan();
+    pc.write(0, "review0/sub/notes.md", "second");
+    pc.scan();
+    pc.check("review0/sub/notes.md", b"second");
+    assert!(!pc.roots[1].join("review").exists());
+    assert!(!pc.engine.ledger.catalog.contains_key("review/private.md"));
+}
+
+#[test]
+#[ignore = "管理外フォルダを含むスキャンのベンチマーク"]
+fn benchmark_unmanaged_folders() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "skill");
+    pc.scan();
+    let engine = &mut pc.engine;
+    let root = &engine.roots[0];
+    let catalog = &engine.ledger.catalog;
+    let blob = catalog[MARKER].value.as_ref().unwrap();
+    // 前回の記録だけを増やし、ディスク上のファイル数を揃えて探索コストを測る。
+    for folders in [0, 128] {
+        for i in 0..folders {
+            fs::create_dir(root.join(format!("other-{i}"))).unwrap();
+        }
+        for files in [0, 8192] {
+            let previous = (0..files)
+                .map(|i| (format!("review/{i}"), blob.clone()))
+                .collect();
+            let mut scan = || {
+                let result = engine
+                    .scanner
+                    .scan(root, &engine.objects, catalog, &previous)
+                    .unwrap();
+                assert_eq!(result.skipped.len(), folders);
+                assert_eq!(result.files.len(), 1);
+            };
+            scan();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                scan();
+                println!(
+                    "folders={folders} files={files} {} µs",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn only_changes_and_transfers_animate_the_tray() {
     let (mut a, mut b) = (Pc::new(), Pc::new());
     let left = a.engine.scanner.activity.clone();

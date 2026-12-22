@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    model::{Blob, SkillConflict, Source, Tree, skill_files, skill_times},
+    model::{Blob, SkillConflict, Source, Tree, skill_files, skill_range, skill_times},
     storage::{Scan, check_path, marker_name, verify_object},
 };
 use std::collections::BTreeMap;
@@ -16,21 +16,17 @@ fn effective_mode(local: ConflictMode, name: &str, remote: &[Peer<'_>]) -> Confl
 }
 
 fn file_count(catalog: &Catalog, name: &str) -> usize {
-    let prefix = format!("{name}/");
     catalog
-        .range(prefix.clone()..)
-        .take_while(|(path, _)| path.starts_with(&prefix))
+        .range(skill_range(name))
         .filter(|(_, version)| version.value.is_some())
         .count()
 }
 
 impl Engine {
     fn folder_copy(&self, event: &mut SkillConflict, root: &Path, scan: &Scan) {
-        let prefix = format!("{}/", event.name);
         let files: Tree = scan
             .files
-            .range(prefix.clone()..)
-            .take_while(|(p, _)| p.starts_with(&prefix))
+            .range(skill_range(&event.name))
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect();
         let modified = files
@@ -96,8 +92,7 @@ impl Engine {
             .then_some(ReviewReason::Previous)
     }
 
-    // Group only this reconciliation's conflicts. Timestamps are neither
-    // unique nor reliable boundaries between two edits to the same skill.
+    // 同一時刻の編集も区別できるよう、今回の同期で追加された競合だけをまとめる。
     pub(super) fn group_conflicts(
         &self,
         next: &mut Ledger,
@@ -125,7 +120,7 @@ impl Engine {
                 if after.value.is_none() && checked_counts.insert(name.to_owned()) {
                     let before = file_count(&self.ledger.catalog, name);
                     let remaining = file_count(&next.catalog, name);
-                    // Whole-skill deletion has its own trash and volume checks.
+                    // スキル全体の削除は退避と一括削除の確認で扱う。
                     if remaining > 0 && remaining <= before / 2 && before - remaining >= 2 {
                         entry.reason = Some(ReviewReason::FewerFiles);
                     }
@@ -145,7 +140,6 @@ impl Engine {
         }
         for (name, mut entry) in groups {
             let marker = format!("{name}/SKILL.md");
-            let prefix = format!("{name}/");
             let mut event = SkillConflict {
                 id: random_key()?,
                 name,
@@ -153,8 +147,7 @@ impl Engine {
                 selected: None,
                 pending: None,
             };
-            // Capture each complete input before installs. Never reconstruct
-            // either side from the per-file winners in the merged catalog.
+            // ファイルごとの統合結果から元の版は復元できないため、反映前に各版を丸ごと保存する。
             for (root, scan) in self.roots.iter().zip(scans) {
                 let observed = self.ledger.observed.get(root);
                 if !scan.files.contains_key(&marker)
@@ -175,24 +168,20 @@ impl Engine {
                     self.catalog_copy(&mut event, Source::Computer(computer.to_owned()), catalog);
                 }
             }
-            // The prior catalog can be the only other copy when the user
-            // replaces all attached folders at once.
+            // 同期先をすべて入れ替えると、比較できるのが前回の同期内容だけになる場合がある。
             if (confirm || event.copies.len() < 2) && self.ledger.catalog.contains_key(&marker) {
                 self.catalog_copy(&mut event, Source::Synced, &self.ledger.catalog);
             }
             if confirm {
-                // Keep the last committed view for comparison. The proposed
-                // join is private and only supplies clocks for the decision.
+                // 選択が済むまで統合結果の時計を非公開で保持し、比較用に前回の同期内容を戻す。
                 let catalog = Arc::make_mut(&mut next.catalog);
-                // '/' is followed by '0' in byte order.
                 let pending = catalog
-                    .extract_if(prefix.clone()..format!("{}0", event.name), |_, _| true)
+                    .extract_if(skill_range(&event.name), |_, _| true)
                     .collect();
                 catalog.extend(
                     self.ledger
                         .catalog
-                        .range(prefix.clone()..)
-                        .take_while(|(p, _)| p.starts_with(&prefix))
+                        .range(skill_range(&event.name))
                         .map(|(p, v)| (p.clone(), v.clone())),
                 );
                 event.pending = Some(pending);
@@ -203,8 +192,7 @@ impl Engine {
         Ok(())
     }
 
-    // An open choice survives scans and restarts. Incorporate later inputs
-    // into the same event so a stale preview cannot overwrite intervening edits.
+    // 再スキャンや再起動後も同じ競合に変更を取り込み、古いプレビューからの上書きを防ぐ。
     pub(super) fn refresh_pending(
         &self,
         next: &mut Ledger,
@@ -215,8 +203,7 @@ impl Engine {
             let Some(original) = entry.skill.as_ref().filter(|s| s.pending.is_some()) else {
                 continue;
             };
-            let prefix = format!("{}/", original.name);
-            let marker = format!("{prefix}SKILL.md");
+            let marker = format!("{}/SKILL.md", original.name);
             if self.scanner.excluded.matches(&marker) {
                 continue;
             }
@@ -226,10 +213,7 @@ impl Engine {
                 let old = previous.map(|t| t.as_ref());
                 let paths: BTreeSet<_> = std::iter::once(scan.files.as_ref())
                     .chain(old)
-                    .flat_map(|tree| {
-                        tree.range(prefix.clone()..)
-                            .take_while(|(p, _)| p.starts_with(&prefix))
-                    })
+                    .flat_map(|tree| tree.range(skill_range(&original.name)))
                     .map(|(path, _)| path)
                     .collect();
                 let mut changed = false;
@@ -253,11 +237,7 @@ impl Engine {
                     continue;
                 }
                 let held = event.pending.as_ref().unwrap();
-                let incoming = || {
-                    catalog
-                        .range(prefix.clone()..)
-                        .take_while(|(p, _)| p.starts_with(&prefix))
-                };
+                let incoming = || catalog.range(skill_range(&original.name));
                 if incoming().all(|(path, v)| {
                     held.get(path)
                         .is_some_and(|p| p.clock == v.clock || p.supersedes(v))
@@ -285,8 +265,7 @@ impl Engine {
                         .or_insert_with(|| v.clone());
                 }
             }
-            // A user on a peer may have already chosen a complete version.
-            // Require an explicit successor of every candidate, including deletions.
+            // 別の PC での選択は、削除を含むすべての候補より後の明示的な決定だけを受け入れる。
             let held = event.pending.as_ref().unwrap();
             if let Some(catalog) = decision.filter(|catalog| {
                 held.iter().all(|(path, p)| {

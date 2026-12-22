@@ -78,4 +78,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo test --release --locked stream_large_file -- --ignored
 cargo test --release --locked benchmark_body_search -- --ignored --nocapture
+cargo test --release --locked benchmark_unmanaged_folders -- --ignored --nocapture
 ```
+
+フォルダのベンチマークでは、スキル 1 件と管理外のフォルダ 0 個または 128 個をスキャンします。ディスク上のファイルを増やさず、前回のファイル記録を 0 件と 8,192 件に変えて比較します。各条件で 1 回の予備実行後、7 回の所要時間をマイクロ秒で表示します。
