@@ -135,6 +135,8 @@ The “Excluded” view in the sidebar always lists excluded skills, even when h
 
 Exclusions apply to all selected folders on this computer. Manual exclusions match the entire folder name directly under the sync folder, ignoring case. Excluding `review` also excludes `Review`, but `review-extra` still syncs.
 
+During sync, Skills Sync skips the contents of manually excluded skills. If another app locks an excluded `SKILL.md`, other skills still sync. The skill manager reads the file to show which rules match.
+
 For excluded skills, this computer stops sending, receiving, and copying files between folders. Files and history stay on each computer. Other computers continue syncing with one another.
 
 ### Exclude skills by keyword

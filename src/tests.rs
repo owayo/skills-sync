@@ -1945,6 +1945,43 @@ fn rule_exceptions_sync_both_ways_and_resume_filtering_without_deleting() {
 }
 
 #[test]
+#[cfg(windows)]
+fn locked_marker_only_blocks_sync_when_the_body_needs_checking() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "社外秘");
+    pc.write(0, "review-extra/SKILL.md", "public");
+    let _locked = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(pc.roots[0].join(MARKER))
+        .unwrap();
+    let mut rules = keyword_rules();
+    assert!(rules.set("ReVieW", true));
+    pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, rules).unwrap();
+    assert_eq!(pc.scan(), 1);
+    pc.check("review-extra/SKILL.md", b"public");
+    assert!(!pc.roots[1].join(MARKER).exists());
+    assert!(!pc.engine.ledger.catalog.contains_key(MARKER));
+
+    // 個別除外を外したら、本文を確認できるまで同期してはいけない。
+    assert!(Engine::open_filtered(&pc.engine.data, &pc.roots, keyword_rules()).is_err());
+}
+
+#[test]
+fn management_can_preview_body_rules_for_manually_excluded_skills() {
+    let pc = Pc::new();
+    pc.write(0, MARKER, "社外秘");
+    let mut rules = keyword_rules();
+    assert!(rules.set("review", true));
+    storage::BodyCache::default()
+        .resolve_rules(&pc.roots, &mut rules, None)
+        .unwrap();
+    assert_eq!(rules.rule_for("review"), Some(1));
+}
+
+#[test]
 fn keyword_body_rules_recheck_after_edits() {
     let (mut a, mut b) = (Pc::new(), Pc::new());
     a.write(0, MARKER, "public");
