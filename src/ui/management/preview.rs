@@ -115,7 +115,12 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub(super) fn open(skill: &Skill, home: &Path, parent: &Window, cx: &mut App) -> Result<()> {
+    pub(super) fn open(
+        skill: &Skill,
+        home: &Path,
+        parent: &Window,
+        cx: &mut Context<Screen>,
+    ) -> Result<()> {
         let latest = last_modified(skill).context(t!("error.location_missing"))?;
         let copy = skill
             .locations
@@ -123,21 +128,22 @@ impl Preview {
             .position(|l| l.modified == latest)
             .unwrap_or(0);
         let title = format!("{} — SKILL.md — {}", skill.name, crate::ui::APP_TITLE);
-        let build = |window: &mut Window, cx: &mut Context<Self>| {
+        let skill = skill.clone();
+        let home = home.to_owned();
+        let build = move |window: &mut Window, cx: &mut Context<Self>| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             Self {
-                skill: skill.clone(),
-                home: home.to_owned(),
+                content: Self::read(&skill.locations[copy], cx),
+                skill,
+                home,
                 copy,
                 source: false,
-                content: Self::read(&skill.locations[copy], cx),
                 list: ListState::new(0, ListAlignment::Top, px(140.)),
                 focus,
             }
         };
-        // A new root isolates pending reads from the next skill, while the
-        // native window retains its position and size.
+        // ウィンドウの位置と大きさを保ち、前のスキルの読み込み結果は引き継がない。
         if let Some(handle) = cx
             .windows()
             .into_iter()
@@ -155,7 +161,7 @@ impl Preview {
             Some(display) => preview_bounds(parent.bounds(), display.visible_bounds()),
             None => Bounds::centered(None, size(px(680.), px(680.)), cx),
         };
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 display_id: display.map(|d| d.id()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -166,8 +172,19 @@ impl Preview {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| build(window, cx)),
-        )?;
+            move |window, cx| cx.new(|cx| build(window, cx)),
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = opening.await {
+                let _ = this.update(cx, |screen, cx| {
+                    if let Ok(app) = &mut screen.0 {
+                        app.failure = Some(format!("{error:#}"));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         Ok(())
     }
 

@@ -282,7 +282,7 @@ fn pixels(status: Status, frame: usize, color: bool) -> Result<Vec<u8>> {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{SIZE}" height="{SIZE}" viewBox="0 0 24 24">
         <g fill="none" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round">{layers}</g></svg>"#
     );
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())?;
     let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).context(t!("error.icon"))?;
     resvg::render(
         &tree,

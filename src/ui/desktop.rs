@@ -213,7 +213,7 @@ impl Dashboard {
 }
 
 fn show(screen: &Entity<Screen>, cx: &mut App) {
-    // The preview can be in front, or be the only window left open.
+    // プレビューだけが残っている場合もあるので、メイン画面を型で探す。
     if let Some(window) = cx
         .windows()
         .into_iter()
@@ -242,7 +242,8 @@ fn show(screen: &Entity<Screen>, cx: &mut App) {
 
 fn open_window(screen: &Entity<Screen>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(990.), px(678.)), cx);
-    cx.open_window(
+    let screen = screen.clone();
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(840.), px(580.))),
@@ -252,8 +253,11 @@ fn open_window(screen: &Entity<Screen>, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, _| screen.clone(),
-    )
-    .unwrap_or_else(|error| panic!("{}  {error}", t!("error.window")));
-    cx.activate(true);
+        move |_, _| screen,
+    );
+    cx.spawn(async move |cx| match opening.await {
+        Ok(_) => cx.update(|cx| cx.activate(true)),
+        Err(error) => eprintln!("{}  {error}", t!("error.window")),
+    })
+    .detach();
 }
