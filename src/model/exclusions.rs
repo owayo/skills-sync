@@ -142,7 +142,11 @@ impl Exclusions {
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
-        self.manual.0.contains_key(key) || (!self.is_exception(key) && self.rule_for(key).is_some())
+        self.manually_excludes(key) || (!self.is_exception(key) && self.rule_for(key).is_some())
+    }
+
+    pub fn manually_excludes(&self, key: &str) -> bool {
+        self.manual.0.contains_key(key)
     }
 
     pub fn is_exception(&self, key: &str) -> bool {
@@ -154,7 +158,7 @@ impl Exclusions {
             && (self.exceptions.is_empty() || !self.is_exception(&skill_key(name)))
     }
 
-    // Keep the match visible and editable even when this skill is allowed.
+    // 例外で同期しているスキルでも、一致したルールを表示・編集できるようにする。
     pub fn rule_for(&self, key: &str) -> Option<usize> {
         self.name_match(key).or_else(|| {
             self.body_hits

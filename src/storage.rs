@@ -213,8 +213,7 @@ pub fn marker_name(path: &str) -> Option<&str> {
     (file == "SKILL.md").then_some(skill)
 }
 
-// An engine has a fixed set of rules. Keep only metadata and matching rule
-// indices between passes, never the contents of a skill.
+// 同じルールで再スキャンするときのため、本文を残さずメタデータと一致したルール番号だけを保持する。
 #[derive(Default)]
 pub struct BodyCache(BTreeMap<PathBuf, (SystemTime, u64, Option<usize>)>);
 
@@ -235,7 +234,12 @@ impl BodyCache {
         for root in roots {
             for dir in skill_directories(root)? {
                 let key = skill_key(&dir.file_name().unwrap().to_string_lossy());
-                if hits.contains_key(&key) || excluded.name_match(&key).is_some() {
+                // 台帳を使う同期時は、個別に除外した本文を開かない。
+                // 管理画面では除外を解除する前に、一致するルールも確認できるようにする。
+                if hits.contains_key(&key)
+                    || (prior.is_some() && excluded.manually_excludes(&key))
+                    || excluded.name_match(&key).is_some()
+                {
                     continue;
                 }
                 local_skills.insert(key.clone());
@@ -261,8 +265,7 @@ impl BodyCache {
                 }
             }
         }
-        // Switching to empty roots must not install a saved version which
-        // would have been excluded if its original folder were still attached.
+        // 空の同期先に切り替えた場合も、保存済みの版を復元する前に本文ルールを適用する。
         if let Some((ledger, objects)) = prior {
             for (path, version) in ledger.catalog.iter().chain(ledger.suspended.iter()) {
                 let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
