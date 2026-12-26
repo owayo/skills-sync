@@ -1581,6 +1581,93 @@ fn excluding_a_tracked_skill_suspends_its_clock_without_deleting_copies() {
 }
 
 #[test]
+fn attaching_a_copy_while_excluded_does_not_publish_it() {
+    for exclude in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        for text in ["base", "current"] {
+            a.write(0, MARKER, text);
+            a.scan();
+            sync(&mut a, &mut b);
+        }
+        let current = a.snapshot().catalog[MARKER].clone();
+        b.roots.push(b.dir.path().join("extra"));
+        b.write(2, MARKER, "stale");
+        if exclude {
+            b.set_excluded(&["review"]);
+            b.scan();
+            assert!(!b.snapshot().catalog.contains_key(MARKER));
+        }
+        b.set_excluded(&[]);
+        b.scan();
+        sync(&mut a, &mut b);
+        assert_eq!(b.engine.ledger.pending().count(), 1);
+        assert_eq!(pending_reason(&b), ReviewReason::Import);
+        assert_eq!(b.engine.ledger.catalog[MARKER], current);
+        for root in &b.roots[..2] {
+            assert_eq!(fs::read(root.join(MARKER)).unwrap(), b"current");
+        }
+        assert_eq!(fs::read(b.roots[2].join(MARKER)).unwrap(), b"stale");
+        assert_eq!(a.engine.ledger.pending().count(), 0);
+        assert_eq!(a.snapshot().catalog[MARKER], current);
+        a.check(MARKER, b"current");
+    }
+}
+
+#[test]
+fn resuming_a_legacy_ledger_does_not_guess_the_previous_copy() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "current");
+    pc.scan();
+    pc.set_excluded(&["review"]);
+    pc.scan();
+    pc.write(1, MARKER, "unknown");
+    let file = pc.engine.data.join("ledger.json");
+    let mut legacy = serde_json::to_value(&pc.engine.ledger).unwrap();
+    legacy.as_object_mut().unwrap().remove("suspended_observed");
+    storage::save_json(&file, &legacy).unwrap();
+    pc.set_excluded(&[]);
+    pc.scan();
+    assert_eq!(pending_reason(&pc), ReviewReason::Import);
+    assert_eq!(fs::read(pc.roots[0].join(MARKER)).unwrap(), b"current");
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"unknown");
+}
+
+#[test]
+fn excluding_a_pending_copy_keeps_the_other_peers_choice() {
+    for exclude in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        a.write(0, MARKER, "left");
+        b.write(0, MARKER, "right");
+        a.scan();
+        b.scan();
+        sync(&mut a, &mut b);
+        let pending = b.engine.ledger.pending().next().unwrap().clone();
+        if exclude {
+            b.set_excluded(&["review"]);
+            b.scan();
+        }
+        let choice = choose(&a, 0);
+        a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+        b.set_excluded(&[]);
+        b.scan();
+        assert_eq!(b.engine.ledger.pending().next(), Some(&pending));
+        assert!(!b.snapshot().catalog.contains_key(MARKER));
+        b.check(MARKER, b"right");
+        for _ in 0..2 {
+            sync(&mut a, &mut b);
+            for pc in [&a, &b] {
+                assert_eq!(pc.engine.ledger.pending().count(), 0);
+                assert_eq!(
+                    pc.snapshot().catalog[MARKER],
+                    a.engine.ledger.catalog[MARKER]
+                );
+                pc.check(MARKER, b"left");
+            }
+        }
+    }
+}
+
+#[test]
 fn excluded_peer_ignores_remote_edits_and_deletions_without_repeated_transfers() {
     let (mut a, mut b) = (Pc::new(), Pc::new());
     b.write(1, MARKER, "original");

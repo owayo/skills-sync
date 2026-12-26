@@ -190,6 +190,9 @@ pub struct Ledger {
     pub catalog: Arc<Catalog>,
     #[serde(default)]
     pub suspended: Arc<Catalog>,
+    // 除外解除後の最初のスキャンが成功するまで、各同期先で最後に見た版を残す。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suspended_observed: BTreeMap<PathBuf, Arc<Tree>>,
     #[serde(default)]
     pub bindings: BTreeMap<PathBuf, PathBuf>,
     pub observed: BTreeMap<PathBuf, Arc<Tree>>,
