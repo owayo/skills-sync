@@ -444,12 +444,20 @@ fn run(
         settings,
         engine,
         network_key,
-        commands,
-        &events,
+        || poll_input(commands, &events),
+        Instant::now,
         |report| {
             *output.lock().unwrap() = Some(report.clone());
         },
     ))
+}
+
+fn poll_input(
+    commands: &Receiver<Command>,
+    events: &Receiver<()>,
+) -> (Result<Command, mpsc::RecvTimeoutError>, bool) {
+    let command = commands.recv_timeout(Duration::from_millis(100));
+    (command, events.try_recv().is_ok())
 }
 
 fn sync_loop(
@@ -457,10 +465,14 @@ fn sync_loop(
     settings: &Settings,
     mut engine: Engine,
     network_key: Option<[u8; 32]>,
-    commands: &Receiver<Command>,
-    events: &Receiver<()>,
+    mut poll: impl FnMut() -> (Result<Command, mpsc::RecvTimeoutError>, bool),
+    clock: impl Fn() -> Instant,
     mut notify: impl FnMut(&Report),
 ) -> Settings {
+    const QUIET: Duration = Duration::from_millis(950);
+    const MAX_WAIT: Duration = Duration::from_secs(3);
+    const MAX_DEFER: Duration = Duration::from_secs(2);
+
     let activity = engine.scanner.activity.clone();
     let mut report = Report {
         folders: engine.roots.len(),
@@ -468,14 +480,16 @@ fn sync_loop(
     };
     let mut network: Option<Network> = None;
     let mut pending: BTreeMap<String, (Catalog, ConflictMode)> = BTreeMap::new();
-    let mut due = Instant::now();
-    let mut stable = due;
+    let mut due = clock();
+    let mut first_change = None;
+    let mut last_change = due;
     let mut full = due + Duration::from_secs(300);
     let mut restores = VecDeque::new();
     let mut restore_error = None;
     let mut approval = None;
     loop {
-        match commands.recv_timeout(Duration::from_millis(100)) {
+        let (command, changed) = poll();
+        match command {
             Ok(Command::Configure(next)) => return next,
             Ok(cmd) => {
                 match cmd {
@@ -508,14 +522,14 @@ fn sync_loop(
                     Command::Scan => engine.scanner.invalidate(),
                     Command::Configure(_) => unreachable!(),
                 }
-                due = Instant::now();
+                due = due.min(clock());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Settings::default(),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if events.try_recv().is_ok() {
-            stable = Instant::now() + Duration::from_millis(950);
-            due = stable;
+        if changed {
+            last_change = clock();
+            first_change.get_or_insert(last_change);
         }
         if let Some(net) = &mut network {
             let old = report.network_error.clone();
@@ -543,7 +557,7 @@ fn sync_loop(
                         && (pending.len() < 4 || pending.contains_key(&id))
                     {
                         pending.insert(id, (catalog, update.hello.conflict_mode));
-                        due = Instant::now();
+                        due = due.min(clock());
                     }
                 }
                 notify(&report);
@@ -551,12 +565,21 @@ fn sync_loop(
                 notify(&report);
             }
         }
-        if Instant::now() < due.max(stable) {
+        // 短い連続書き込みは最後の通知から待つ。管理外の更新が続く場合は
+        // 最初の通知からの待ち時間を制限し、手動・定期の確認があればさらに短くする。
+        // 起動時など、すでに確認の時刻を過ぎていても最初の通知から猶予を取る。
+        let scan_at = first_change.map_or(due, |first| {
+            (last_change + QUIET)
+                .min(first + MAX_WAIT)
+                .min(due.max(first) + MAX_DEFER)
+        });
+        if clock() < scan_at {
             continue;
         }
-        if Instant::now() >= full {
+        first_change = None;
+        if clock() >= full {
             engine.scanner.invalidate();
-            full = Instant::now() + Duration::from_secs(300);
+            full = clock() + Duration::from_secs(300);
         }
         // 通常の一括削除と復元に伴う削除の承認を混ぜない。
         let restore =
@@ -612,9 +635,9 @@ fn sync_loop(
             restore_error = None;
         }
         due = if !restores.is_empty() && report.pending_delete.is_none() {
-            Instant::now()
+            clock()
         } else {
-            Instant::now() + Duration::from_secs(30)
+            clock() + Duration::from_secs(30)
         };
     }
 }
@@ -623,11 +646,7 @@ fn sync_loop(
 mod tests {
     use super::*;
 
-    fn with_restores(
-        engine: Engine,
-        requests: [Restore; 2],
-        check: impl FnOnce(&Sender<Command>, &Receiver<Report>),
-    ) {
+    fn local_config(engine: &Engine) -> (Layout, Settings) {
         let layout = Layout {
             data: engine.data.clone(),
             home: engine.data.parent().unwrap().into(),
@@ -639,6 +658,15 @@ mod tests {
             folders: engine.roots.clone(),
             ..Default::default()
         };
+        (layout, settings)
+    }
+
+    fn with_restores(
+        engine: Engine,
+        requests: [Restore; 2],
+        check: impl FnOnce(&Sender<Command>, &Receiver<Report>),
+    ) {
+        let (layout, settings) = local_config(&engine);
         thread::scope(|scope| {
             let (send, commands) = mpsc::channel();
             let (change, events) = mpsc::channel();
@@ -654,8 +682,8 @@ mod tests {
                     &settings,
                     engine,
                     None,
-                    &commands,
-                    &events,
+                    || poll_input(&commands, &events),
+                    Instant::now,
                     |report| {
                         let _ = output.send(report.clone());
                     },
@@ -693,6 +721,96 @@ mod tests {
                 .clone()
         });
         (temp, engine, backups)
+    }
+
+    fn simulate(
+        engine: Engine,
+        mut inputs: impl Iterator<Item = (u64, bool, Option<Command>)>,
+    ) -> Vec<u64> {
+        let (layout, settings) = local_config(&engine);
+        let start = Instant::now();
+        let millis = std::cell::Cell::new(0);
+        let mut scans = Vec::new();
+        sync_loop(
+            &layout,
+            &settings,
+            engine,
+            None,
+            || {
+                let Some((at, changed, command)) = inputs.next() else {
+                    return (Err(mpsc::RecvTimeoutError::Disconnected), false);
+                };
+                millis.set(at);
+                (command.ok_or(mpsc::RecvTimeoutError::Timeout), changed)
+            },
+            || start + Duration::from_millis(millis.get()),
+            |report| {
+                assert!(report.error.is_none(), "{:?}", report.error);
+                scans.push(millis.get());
+            },
+        );
+        scans
+    }
+
+    #[test]
+    fn continuous_notifications_allow_scans() {
+        // 手動の再確認、定期スキャン直前の通知、通常の連続通知。
+        for (offset, manual, expected) in [(0, true, 3000), (29000, false, 32000), (0, false, 3200)]
+        {
+            let (_temp, engine, _) = two_files();
+            let roots = engine.roots.clone();
+            let log = roots[0].join("logs/trace.txt");
+            fs::create_dir(log.parent().unwrap()).unwrap();
+            assert!(watched_path(&roots, &log, &Exclusions::default()));
+            let inputs = (0..=17).map(|i| {
+                if i == 0 {
+                    return (0, false, None);
+                }
+                if i == 1 {
+                    fs::write(roots[0].join("a/SKILL.md"), "finished").unwrap();
+                }
+                fs::write(&log, i.to_string()).unwrap();
+                (
+                    offset + i * 200,
+                    true,
+                    (manual && i == 5).then_some(Command::Scan),
+                )
+            });
+            assert_eq!(simulate(engine, inputs), [0, expected]);
+            assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"finished");
+            assert!(!roots[1].join("logs").exists());
+        }
+    }
+
+    #[test]
+    fn burst_notifications_wait_for_completed_files() {
+        // 起動時の確認待ちでも、通常の変更検知でも、書きかけの内容を配らない。
+        for startup in [false, true] {
+            let (_temp, engine, _) = two_files();
+            let roots = engine.roots.clone();
+            let marker = roots[0].join("logs/SKILL.md");
+            fs::create_dir(marker.parent().unwrap()).unwrap();
+            let inputs = [0, 100, 700, 950, 1000, 1900, 1950]
+                .into_iter()
+                .skip(usize::from(startup))
+                .map(|at| {
+                    assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"new");
+                    assert!(!roots[1].join("logs").exists());
+                    match at {
+                        100 | 700 => fs::write(roots[0].join("a/SKILL.md"), "partial").unwrap(),
+                        1000 => {
+                            fs::write(roots[0].join("a/SKILL.md"), "finished").unwrap();
+                            fs::write(&marker, "added").unwrap();
+                        }
+                        _ => {}
+                    }
+                    (at, matches!(at, 100 | 700 | 1000), None)
+                });
+            let scans = simulate(engine, inputs);
+            assert_eq!(scans, if startup { vec![1950] } else { vec![0, 1950] });
+            assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"finished");
+            assert_eq!(fs::read(roots[1].join("logs/SKILL.md")).unwrap(), b"added");
+        }
     }
 
     #[test]
