@@ -58,6 +58,7 @@ pub fn launch(init: Result<Session>, login: bool) {
                     Ok(())
                 });
                 Dashboard {
+                    login_issue: crate::startup::login_issue(&layout, &settings),
                     worker: Worker::start(layout.clone(), settings.clone()),
                     _lock: lock,
                     layout,

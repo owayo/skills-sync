@@ -12,6 +12,7 @@ use crate::{
     icons::icon,
     model::{Backup, ConflictMode, Restore, now, random_key},
     runtime::{Command, Layout, Report, Settings, Worker},
+    startup::LoginIssue,
     tray::Status,
 };
 
@@ -86,6 +87,7 @@ struct Dashboard {
     _lock: File,
     layout: Layout,
     settings: Settings,
+    login_issue: Option<LoginIssue>,
     proposed: Option<Settings>,
     draft: Option<Folders>,
     manager: Option<Box<management::Manager>>,
@@ -292,6 +294,10 @@ impl Dashboard {
                 self.settings = next;
             }
             Action::AutoStart => {
+                if let Some(issue) = self.login_issue {
+                    self.login_issue = crate::startup::repair_login(&self.layout, issue)?;
+                    return Ok(());
+                }
                 let mut next = self.settings.clone();
                 next.auto_start = !next.auto_start;
                 if next.configured() {
@@ -757,7 +763,7 @@ impl Dashboard {
     }
 
     fn login_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
-        let on = self.settings.auto_start;
+        let on = self.settings.auto_start && self.login_issue.is_none();
         let content = row()
             .gap_3()
             .py_1()
@@ -766,10 +772,12 @@ impl Dashboard {
                     .flex_1()
                     .child(bold(t!("startup.label"), 14., INK))
                     .child(label(
-                        if cfg!(target_os = "macos") {
-                            t!("startup.mac")
-                        } else {
-                            t!("startup.windows")
+                        match self.login_issue {
+                            Some(LoginIssue::Missing) => t!("startup.missing"),
+                            Some(LoginIssue::Other) => t!("startup.other"),
+                            Some(LoginIssue::Unreadable) => t!("startup.unreadable"),
+                            None if cfg!(target_os = "macos") => t!("startup.mac"),
+                            None => t!("startup.windows"),
                         },
                         12.,
                         MUTED,
