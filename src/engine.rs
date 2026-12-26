@@ -13,8 +13,8 @@ use crate::{
         random_key, text, valid_hash, validate,
     },
     storage::{
-        Scanner, check_root, excluded_path, install, management::Removal, remove_excluded,
-        save_json,
+        Scanner, check_root, excluded_path, install, management::Removal, marker_name,
+        remove_excluded, save_json,
     },
 };
 
@@ -438,7 +438,14 @@ impl Engine {
         let mut changed = 0;
         for (root, scan) in self.roots.iter().zip(scans) {
             let observed = finished.observed.get_mut(root).unwrap();
-            for (name, version) in self.ledger.catalog.iter() {
+            // 新規作成中に中断しても、補助ファイルだけの管理外フォルダを残さない。
+            // 先に書いたマーカーは通常の巡回時に反映済みと判定される。
+            let new_markers = self.ledger.catalog.iter().filter(|(name, version)| {
+                version.value.is_some()
+                    && marker_name(name).is_some()
+                    && !scan.files.contains_key(*name)
+            });
+            for (name, version) in new_markers.chain(self.ledger.catalog.iter()) {
                 if waiting.contains(name.split('/').next().unwrap())
                     || scan
                         .skipped
