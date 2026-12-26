@@ -74,7 +74,11 @@ fn archive_backups(data: &Path, entries: &[Backup]) -> Result<()> {
 fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
     let mut changed = remove_excluded(Arc::make_mut(&mut ledger.catalog));
     changed |= remove_excluded(Arc::make_mut(&mut ledger.suspended));
-    for files in ledger.observed.values_mut() {
+    for files in ledger
+        .observed
+        .values_mut()
+        .chain(ledger.suspended_observed.values_mut())
+    {
         changed |= remove_excluded(Arc::make_mut(files));
     }
     let detached: Vec<_> = ledger
@@ -91,8 +95,7 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
     Ok(changed)
 }
 
-// 除外中も版の時計は非公開で保持する。再開時にファイルの不在を
-// 編集と誤認しないよう、各同期先の前回の記録は消す。
+// 除外した版と各同期先の観測は、配信や削除の判定から外して保管する。
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     if excluded.is_empty() && ledger.suspended.is_empty() {
         return false;
@@ -104,10 +107,15 @@ fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     let restored = catalog.len() != before;
     suspended.extend(catalog.extract_if(.., |path, _| excluded.matches(path)));
     let mut changed = restored || catalog.len() != before;
-    for files in ledger.observed.values_mut() {
-        let before = files.len();
-        Arc::make_mut(files).retain(|path, _| !excluded.matches(path));
-        changed |= before != files.len();
+    for (root, files) in &mut ledger.observed {
+        let mut removed = Arc::make_mut(files)
+            .extract_if(.., |path, _| excluded.matches(path))
+            .peekable();
+        if removed.peek().is_some() {
+            let saved = ledger.suspended_observed.entry(root.clone()).or_default();
+            Arc::make_mut(saved).extend(removed);
+            changed = true;
+        }
     }
     changed
 }
@@ -167,6 +175,9 @@ impl Engine {
         // ほかの同期先に削除を伝えない。
         if detached || ledger.bindings != bindings {
             ledger.observed.retain(|root, _| roots.contains(root));
+            ledger
+                .suspended_observed
+                .retain(|root, _| roots.contains(root));
             ledger.bindings = bindings;
             save_json(&file, &ledger)?;
         }
@@ -290,8 +301,18 @@ impl Engine {
         let mut scans = Vec::new();
         self.skipped = 0;
         for root in &self.roots {
-            let attached = !self.ledger.observed.contains_key(root);
-            let old = self.ledger.observed.get(root).cloned().unwrap_or_default();
+            let active = self.ledger.observed.get(root).cloned().unwrap_or_default();
+            let mut old = active.clone();
+            if let Some(saved) = next.suspended_observed.get_mut(root)
+                && saved
+                    .keys()
+                    .any(|path| !self.scanner.excluded.matches(path))
+            {
+                Arc::make_mut(&mut old).extend(
+                    Arc::make_mut(saved)
+                        .extract_if(.., |path, _| !self.scanner.excluded.matches(path)),
+                );
+            }
             let scan = self
                 .scanner
                 .scan(root, &self.objects, &self.ledger.catalog, &old)
@@ -300,7 +321,8 @@ impl Engine {
                 blake3::hash(format!("{}:{}", self.ledger.device, root.display()).as_bytes())
                     .to_hex()
                     .to_string();
-            let names: BTreeSet<_> = scan.files.keys().chain(old.keys()).collect();
+            // 除外前の観測は現存するファイルの比較にだけ使い、不在を削除にしない。
+            let names: BTreeSet<_> = scan.files.keys().chain(active.keys()).collect();
             for name in names {
                 let current = scan.files.get(name);
                 let parent = self.ledger.catalog.get(name);
@@ -318,9 +340,9 @@ impl Engine {
                 {
                     continue;
                 }
-                // 新しい同期先にはカタログの版を反映した記録がない。
-                // 既存のコピーをその版より後の編集とみなさない。
-                if attached
+                // 除外中に同期先を追加すると、ほかのスキルだけに観測がある。
+                // このパスを初めて見たときは、同期済みの版への編集とみなさない。
+                if !old.contains_key(name)
                     && synced.is_some()
                     && let Some(blob) = current
                 {
@@ -350,6 +372,7 @@ impl Engine {
             next.observed.insert(root.clone(), scan.files.clone());
             scans.push(scan);
         }
+        next.suspended_observed.retain(|_, files| !files.is_empty());
         self.scanner
             .prune(scans.iter().map(|s| s.files.len()).sum());
         let remote: Vec<_> = remote.into_iter().collect();

@@ -221,7 +221,10 @@ impl Engine {
                 let mut changed = false;
                 for path in paths {
                     let current = scan.files.get(path);
-                    if text::equivalent(&self.objects, old.and_then(|t| t.get(path)), current) {
+                    let before = old
+                        .and_then(|t| t.get(path))
+                        .or_else(|| self.ledger.suspended_observed.get(root)?.get(path));
+                    if text::equivalent(&self.objects, before, current) {
                         continue;
                     }
                     let held = Arc::make_mut(&mut event).pending.as_mut().unwrap();
