@@ -136,26 +136,43 @@ pub(super) fn combine(
     else {
         return Ok(None);
     };
+    let [base_lf, left_lf, right_lf] =
+        [&base, &left, &right].map(|text| text.replace("\r\n", "\n"));
+    let marker = marker_name(path);
     // 旧版の端末は改行コードだけの変更も編集として送ることがある。
-    let normalized = base.replace("\r\n", "\n");
-    let merged = if left.replace("\r\n", "\n") == normalized {
-        right.clone()
-    } else if right.replace("\r\n", "\n") == normalized {
-        left.clone()
-    } else if let Ok(merged) = diffy::merge(&base, &left, &right) {
-        merged
+    let merged = if left_lf == base_lf {
+        right
+    } else if right_lf == base_lf {
+        left
     } else {
-        // 競合マーカーをスキルの指示として書き込まない。
-        return Ok(None);
+        // 改行の違いで行全体やメタデータが変更されたと判定しない。
+        let Ok(merged) = diffy::merge(&base_lf, &left_lf, &right_lf) else {
+            // 競合マーカーをスキルの指示として書き込まない。
+            return Ok(None);
+        };
+        if marker.is_some()
+            && merged != left_lf
+            && merged != right_lf
+            && !metadata_preserved(&base_lf, &left_lf, &right_lf, &merged)
+        {
+            return Ok(None);
+        }
+        // 3 版がすべて CRLF なら元に戻す。混在時はどちらの端末でも LF に揃える。
+        if [&base, &left, &right].iter().all(|text| {
+            text.match_indices('\n')
+                .all(|(i, _)| text[..i].ends_with('\r'))
+        }) {
+            merged.replace('\n', "\r\n")
+        } else {
+            merged
+        }
     };
     if merged.len() as u64 > MAX_BYTES || merged.lines().count() > MAX_LINES {
         return Ok(None);
     }
-    if let Some(name) = marker_name(path)
-        && ((merged != left
-            && merged != right
-            && !metadata_preserved(&base, &left, &right, &merged))
-            || (excluded.checks_body(name) && excluded.body_match(merged.as_bytes())?.is_some()))
+    if let Some(name) = marker
+        && excluded.checks_body(name)
+        && excluded.body_match(merged.as_bytes())?.is_some()
     {
         return Ok(None);
     }
