@@ -2184,6 +2184,104 @@ fn body_rules_do_not_invent_replacement_characters_at_read_boundaries() {
 }
 
 #[test]
+fn body_rules_normalize_across_file_and_search_boundaries() {
+    use model::exclusions::Target;
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("SKILL.md");
+    for (needle, suffix, offset) in [
+        ("か", "か\u{3099}", 32785),
+        ("か", "が", 32785),
+        ("cafe", "CAFE\u{301}", 32788),
+        ("cafe", "CAFÉ", 32788),
+        ("が", "か\u{3099}", 32767),
+        ("café日本", "CAFE\u{301}日本", 32766),
+        ("cafe", "CAFE", 32768),
+    ] {
+        let mut rules = model::Exclusions::default();
+        rules.save_rule(None, Target::Body, needle).unwrap();
+        for n in offset - 1..=offset + 1 {
+            let body = format!("{}{suffix}", "x".repeat(n));
+            fs::write(&file, &body).unwrap();
+            let expected = model::skill_key(&body)
+                .contains(&model::skill_key(needle))
+                .then_some(0);
+            for extra in [false, true] {
+                let mut rules = rules.clone();
+                if extra {
+                    rules.save_rule(None, Target::Body, "nevermatch").unwrap();
+                }
+                assert_eq!(
+                    rules.body_match(fs::File::open(&file).unwrap()).unwrap(),
+                    expected,
+                    "{needle} {suffix} {n} {extra}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn body_rules_handle_short_reads_and_incomplete_utf8_at_eof() {
+    use model::exclusions::Target;
+    use std::io::Read;
+
+    struct Short<'a>(&'a [u8], usize);
+    impl Read for Short<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let len = self.1.min(buf.len());
+            self.0.read(&mut buf[..len])
+        }
+    }
+
+    for (needle, bytes) in [
+        ("か", "か\u{3099}".as_bytes()),
+        ("が", "か\u{3099}".as_bytes()),
+        ("cafe", "CAFE\u{301}".as_bytes()),
+        ("café", "CAFE\u{301}".as_bytes()),
+        ("�", "日本語".as_bytes()),
+        ("��", b"\xff\xe3\x81\x8b".as_slice()),
+        ("�", b"\xf0\x9f".as_slice()),
+    ] {
+        let mut rules = model::Exclusions::default();
+        rules.save_rule(None, Target::Body, needle).unwrap();
+        let expected = model::skill_key(&String::from_utf8_lossy(bytes))
+            .contains(&model::skill_key(needle))
+            .then_some(0);
+        for size in 1..=bytes.len() {
+            assert_eq!(
+                rules.body_match(Short(bytes, size)).unwrap(),
+                expected,
+                "{needle} {bytes:?} {size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn body_rules_stop_at_a_confirmed_match_and_propagate_read_errors() {
+    use model::exclusions::Target;
+    use std::io::{self, Read};
+
+    struct Failure;
+    impl Read for Failure {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("read failed"))
+        }
+    }
+
+    let mut rules = model::Exclusions::default();
+    rules.save_rule(None, Target::Body, "か").unwrap();
+    let padding = "x".repeat(32768 - "か".len());
+    let early = format!("か{padding}");
+    let pending = format!("{padding}か");
+    assert_eq!(
+        rules.body_match(early.as_bytes().chain(Failure)).unwrap(),
+        Some(0)
+    );
+    assert!(rules.body_match(pending.as_bytes().chain(Failure)).is_err());
+}
+
+#[test]
 fn keyword_settings_round_trip() {
     use model::exclusions::Target;
     let mut settings: runtime::Settings = serde_json::from_str(
