@@ -106,22 +106,26 @@ impl RuleEditor {
         targets
     }
 
+    fn shortcut(key: &str, composing: bool) -> Option<Edit> {
+        match (key, composing) {
+            ("escape", false) => Some(Edit::Rules),
+            ("enter", false) => Some(Edit::SaveRule),
+            _ => None,
+        }
+    }
+
     fn form(&self, cx: &Context<Screen>) -> Div {
         let field = div()
             .min_w_0()
             .child(search::search_field(&self.input, false))
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "escape")
-                    && let Ok(app) = &mut view.0
+            // 検索欄が Esc をクリア操作として消費する前にフォームで受け取る。
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if let Ok(app) = &mut view.0
                     && let Some(RulePane::Editor(editor)) =
                         app.manager.as_ref().and_then(|m| m.rule_pane.as_ref())
-                    && !editor.input.read(cx).composing()
+                    && let Some(edit) =
+                        Self::shortcut(&event.keystroke.key, editor.input.read(cx).composing())
                 {
-                    let edit = if event.keystroke.key == "escape" {
-                        Edit::Rules
-                    } else {
-                        Edit::SaveRule
-                    };
                     app.failure = app.manage(edit, window, cx).err().map(|e| format!("{e:#}"));
                     window.prevent_default();
                     cx.stop_propagation();
@@ -340,4 +344,20 @@ impl RulePane {
         }
         saved
     }
+}
+
+#[test]
+fn editor_shortcuts_cancel_or_save_only_outside_ime_composition() {
+    assert!(matches!(
+        RuleEditor::shortcut("escape", false),
+        Some(Edit::Rules)
+    ));
+    assert!(matches!(
+        RuleEditor::shortcut("enter", false),
+        Some(Edit::SaveRule)
+    ));
+    for key in ["escape", "enter"] {
+        assert!(RuleEditor::shortcut(key, true).is_none());
+    }
+    assert!(RuleEditor::shortcut("backspace", false).is_none());
 }
