@@ -41,7 +41,21 @@ enum Page {
     History,
     Connection,
     Preferences,
+    ConfirmExclusionOff,
 }
+
+impl Page {
+    // 一覧に戻る、別の画面を開くなど、確認以外の操作では設定を保存しない。
+    fn invisible_action(self, enabled: bool, confirm: bool) -> (Self, Option<bool>) {
+        match (self, enabled, confirm) {
+            (Self::Preferences, true, false) => (Self::ConfirmExclusionOff, None),
+            (Self::ConfirmExclusionOff, true, true) => (Self::Preferences, Some(false)),
+            (Self::Preferences, false, false) => (Self::Preferences, Some(true)),
+            _ => (Self::Preferences, None),
+        }
+    }
+}
+
 const PAGES: [(Page, &str, &str); 5] = [
     (Page::Overview, "home", "nav.overview"),
     (Page::Skills, "layers", "nav.skills"),
@@ -55,6 +69,8 @@ enum Action {
     Manage(management::Edit),
     Language(Language),
     AutoStart,
+    ToggleInvisible,
+    ConfirmExclusionOff,
     ConflictMode(ConflictMode),
     EditFolders,
     Pick,
@@ -208,11 +224,23 @@ fn button(
 }
 
 fn button_body(text: impl Into<SharedString>, symbol: &'static str, primary: bool) -> Div {
-    let (base, ink, edge, hover) = if primary {
+    let colors = if primary {
         (TEAL, WHITE, TEAL, 0x066759)
     } else {
         (WHITE, INK, LINE, 0xeff4f8)
     };
+    styled_button(text, symbol, colors)
+}
+
+fn warning_button(text: impl Into<SharedString>, symbol: &'static str) -> Div {
+    styled_button(text, symbol, (0xaf382d, WHITE, 0xaf382d, 0x912b21))
+}
+
+fn styled_button(
+    text: impl Into<SharedString>,
+    symbol: &'static str,
+    (base, ink, edge, hover): (u32, u32, u32, u32),
+) -> Div {
     row()
         .h(px(40.))
         .px_4()
@@ -292,6 +320,19 @@ impl Dashboard {
                     proposal.conflict_mode = conflict_mode;
                 }
                 self.settings = next;
+            }
+            Action::ToggleInvisible | Action::ConfirmExclusionOff => {
+                let (page, change) = self.page.invisible_action(
+                    self.settings.excluded_skills.exclude_invisible,
+                    matches!(action, Action::ConfirmExclusionOff),
+                );
+                if let Some(enabled) = change {
+                    let mut rules = self.settings.excluded_skills.clone();
+                    rules.exclude_invisible = enabled;
+                    rules.body_hits = Default::default();
+                    self.save_exclusions(rules)?;
+                }
+                self.page = page;
             }
             Action::AutoStart => {
                 if let Some(issue) = self.login_issue {
@@ -549,7 +590,8 @@ impl Dashboard {
             if first && page != Page::Preferences {
                 continue;
             }
-            let selected = self.page == page;
+            let selected = self.page == page
+                || (self.page == Page::ConfirmExclusionOff && page == Page::Preferences);
             let ink = if selected { MINT } else { 0xc3cfe3 };
             let tab = row()
                 .gap_3()
@@ -636,7 +678,7 @@ impl Dashboard {
 
     fn folders(&self, cx: &Context<Screen>) -> Div {
         let excluded = self.settings.excluded_skills.names().len();
-        let rules = self.settings.excluded_skills.rules().len();
+        let rules = self.settings.excluded_skills.rule_count();
         let exceptions = self.settings.excluded_skills.exceptions().len();
         let mut body = card().child(
             row()
@@ -794,6 +836,65 @@ impl Dashboard {
             ))
             .child(switch(on));
         clickable("login-switch", content, Action::AutoStart, cx)
+    }
+
+    fn invisible_switch(&self, cx: &Context<Screen>) -> Div {
+        let on = self.settings.excluded_skills.exclude_invisible;
+        let control = row()
+            .gap_3()
+            .child(bold(
+                if on {
+                    t!("common.on")
+                } else {
+                    t!("common.off")
+                },
+                13.,
+                if on { TEAL } else { MUTED },
+            ))
+            .child(switch(on));
+        card().child(
+            row()
+                .gap_3()
+                .child(
+                    stack()
+                        .gap_1()
+                        .flex_1()
+                        .child(bold(t!("invisible.title"), 15., INK))
+                        .child(label(t!("invisible.hint"), 13., MUTED)),
+                )
+                .child(clickable(
+                    "invisible-switch",
+                    control,
+                    Action::ToggleInvisible,
+                    cx,
+                )),
+        )
+    }
+
+    fn confirm_exclusion_off(cx: &Context<Screen>) -> Div {
+        card()
+            .child(bold(t!("invisible.confirm"), 17., INK))
+            .child(label(t!("invisible.risk"), 14., 0x993b26))
+            .child(label(t!("invisible.exception"), 14., MUTED))
+            // スイッチをダブルクリックしてもオフにならないよう、確定を左に置く。
+            .child(
+                row()
+                    .gap_3()
+                    .justify_end()
+                    .child(clickable(
+                        "confirm-exclusion-off",
+                        warning_button(t!("invisible.disable"), "filter"),
+                        Action::ConfirmExclusionOff,
+                        cx,
+                    ))
+                    .child(button(
+                        t!("common.cancel"),
+                        "back",
+                        false,
+                        Action::Page(Page::Preferences),
+                        cx,
+                    )),
+            )
     }
 
     fn conflict_picker(&self, cx: &Context<Screen>) -> Div {
@@ -1009,9 +1110,11 @@ impl Dashboard {
     fn contents(&self, cx: &Context<Screen>) -> Div {
         match self.page {
             Page::Overview => self.overview(cx),
+            Page::ConfirmExclusionOff => Self::confirm_exclusion_off(cx),
             Page::Preferences => stack()
                 .gap_4()
                 .child(self.language_picker(cx))
+                .child(self.invisible_switch(cx))
                 .child(self.conflict_picker(cx))
                 .child(card().child(self.login_switch(cx))),
             Page::Connection if self.settings.local_only => stack()
@@ -1084,7 +1187,7 @@ impl Dashboard {
         }
         let mut body = stack().gap_4().p_8();
         let first = !self.settings.configured();
-        if self.page == Page::Preferences {
+        if matches!(self.page, Page::Preferences | Page::ConfirmExclusionOff) {
             body = body.child(
                 row()
                     .justify_between()
@@ -1198,4 +1301,24 @@ impl Render for Screen {
                 .child(label(format!("{err:#}"), 15., MUTED)),
         }
     }
+}
+
+#[test]
+fn disabling_invisible_exclusion_requires_a_separate_confirmation() {
+    let (prompt, change) = Page::Preferences.invisible_action(true, false);
+    assert!(prompt == Page::ConfirmExclusionOff && change.is_none());
+    let (cancelled, change) = prompt.invisible_action(true, false);
+    assert!(cancelled == Page::Preferences && change.is_none());
+    assert!(cancelled.invisible_action(true, true).1.is_none());
+    assert_eq!(prompt.invisible_action(true, true).1, Some(false));
+    assert_eq!(
+        Page::Preferences.invisible_action(false, false).1,
+        Some(true)
+    );
+}
+
+#[test]
+fn confirmation_buttons_can_be_built_without_reapplying_hover_styles() {
+    let _ = warning_button(t!("invisible.disable"), "filter");
+    let _ = warning_button(t!("rules.remove"), "trash");
 }

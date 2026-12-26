@@ -95,6 +95,8 @@ impl RuleEditor {
     ) {
         let input = self.input.read(cx);
         let mut rule = Exclusions::default();
+        // 編集中のキーワードだけをプレビューする。
+        rule.exclude_invisible = false;
         if input.composing() || rule.save_rule(None, self.target, input.value()).is_err() {
             self.matches = Matches::Empty;
             return;

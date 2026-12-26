@@ -298,12 +298,13 @@ impl Engine {
         let excluded = &self.scanner.excluded;
         ensure!(!excluded.matches(path), msg("error.excluded_restore"));
         verify_object(&self.objects, blob)?;
-        if let Some(name) = marker_name(path)
+        if let Some((name, _)) = path.split_once('/')
+            && (marker_name(path).is_some() || excluded.exclude_invisible)
             && excluded.checks_body(name)
         {
             let file = fs::File::open(self.objects.join(&blob.hash))?;
             ensure!(
-                excluded.body_match(file)?.is_none(),
+                excluded.file_match(path, file)?.is_none(),
                 msg("error.excluded_restore")
             );
         }

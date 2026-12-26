@@ -183,6 +183,7 @@ impl Dashboard {
             let mut refresh = report.inventory_changed_since(&self.report);
             if let Some(applied) = &report.rule_matches
                 && applied.rules() == self.settings.excluded_skills.rules()
+                && applied.exclude_invisible == self.settings.excluded_skills.exclude_invisible
                 && applied.body_hits != self.settings.excluded_skills.body_hits
             {
                 self.settings.excluded_skills.body_hits = applied.body_hits.clone();

@@ -251,17 +251,25 @@ impl Connection {
         remove_excluded(&mut catalog);
         catalog.retain(|path, _| !local.excluded.matches(path));
         validate(&catalog)?;
-        if local.excluded.has_body_rules() {
-            // 旧版への要求は一回に限られるため、全件を一時保存してから
-            // ルールで除外されなかったスキルのファイルだけを残す。
-            let staged = tempfile::tempdir_in(&local.objects)?;
-            self.fetch(local, &catalog, staged.path(), marker_first)?;
+        if !local.excluded.has_body_rules() {
+            self.fetch(local, &catalog, &local.objects, false)?;
+            return Ok(catalog);
+        }
+        // 対応する相手からは先に本文を取得し、除外したスキルの補助ファイルは要求しない。
+        // 旧版との一括転送でも、検査が終わるまでどのファイルも保存領域へ移さない。
+        let staged = tempfile::tempdir_in(&local.objects)?;
+        for markers_only in [true, false].into_iter().skip(usize::from(!marker_first)) {
+            self.fetch(local, &catalog, staged.path(), markers_only)?;
             let mut blocked = BTreeSet::new();
             for (path, version) in &catalog {
-                let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
+                let (Some((name, _)), Some(blob)) = (path.split_once('/'), &version.value) else {
                     continue;
                 };
-                if !local.excluded.checks_body(name) {
+                let marker = marker_name(path).is_some();
+                if (marker_first && marker != markers_only)
+                    || (!marker && !local.excluded.exclude_invisible)
+                    || !local.excluded.checks_body(name)
+                {
                     continue;
                 }
                 let file = staged.path().join(&blob.hash);
@@ -270,7 +278,11 @@ impl Connection {
                 } else {
                     local.objects.join(&blob.hash)
                 };
-                if local.excluded.body_match(File::open(file)?)?.is_some() {
+                if local
+                    .excluded
+                    .file_match(path, File::open(file)?)?
+                    .is_some()
+                {
                     blocked.insert(skill_key(name));
                 }
             }
@@ -279,21 +291,15 @@ impl Connection {
                     !blocked.contains(&skill_key(path.split('/').next().unwrap()))
                 });
             }
-            for (path, version) in &catalog {
-                if let Some(blob) = &version.value
-                    && (!marker_first || marker_name(path).is_some())
-                {
-                    let file = staged.path().join(&blob.hash);
-                    if file.try_exists()? {
-                        fs::rename(file, local.objects.join(&blob.hash))?;
-                    }
+        }
+        for version in catalog.values() {
+            if let Some(blob) = &version.value {
+                let file = staged.path().join(&blob.hash);
+                if file.try_exists()? {
+                    fs::rename(file, local.objects.join(&blob.hash))?;
                 }
             }
-            if !marker_first {
-                return Ok(catalog);
-            }
         }
-        self.fetch(local, &catalog, &local.objects, false)?;
         Ok(catalog)
     }
 
@@ -310,7 +316,9 @@ impl Connection {
             .filter(|(path, _)| !markers_only || marker_name(path).is_some())
             .filter_map(|(_, v)| v.value.as_ref())
         {
-            if !local.objects.join(&blob.hash).try_exists()? {
+            if !local.objects.join(&blob.hash).try_exists()?
+                && !destination.join(&blob.hash).try_exists()?
+            {
                 needed.insert(&blob.hash, blob);
             }
         }
