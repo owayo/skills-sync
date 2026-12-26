@@ -571,6 +571,124 @@ fn same_name_skills_merge_by_path_on_first_sync_and_after_deletion() {
 }
 
 #[test]
+fn paused_restart_reads_history_and_pending_copies_without_sync() {
+    use runtime::{Command, Layout, Settings, Worker};
+
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "version one");
+    pc.scan();
+    pc.write(0, MARKER, "version two");
+    pc.scan();
+    assert_eq!(pc.engine.ledger.history.len(), 1);
+    pc.write(0, "pending/SKILL.md", "left");
+    pc.write(1, "pending/SKILL.md", "right");
+    pc.scan();
+    assert_eq!(pc.engine.ledger.pending().count(), 1);
+
+    let layout = Layout {
+        home: pc.dir.path().into(),
+        data: pc.engine.data.clone(),
+        name: "Home".into(),
+    };
+    let missing = pc.dir.path().join("other");
+    let mut folders = pc.roots.clone();
+    folders.push(missing.clone());
+    layout
+        .save(&Settings {
+            key: model::random_key().unwrap(),
+            folders,
+            ..Default::default()
+        })
+        .unwrap();
+    let file = layout.data.join("ledger.json");
+    let saved = fs::read(&file).unwrap();
+    pc.write(0, MARKER, "offline");
+    let settings = layout.load().unwrap();
+    let mut worker = Worker::start(layout, settings.clone());
+    let backup = pc.engine.ledger.history[0].clone();
+    worker
+        .send(Command::Restore(model::Restore::File(backup)))
+        .unwrap();
+    worker.stop();
+    let report = worker.take_report(&settings).unwrap();
+    assert_eq!(report.history, pc.engine.ledger.history);
+    assert_eq!(report.catalog, pc.engine.ledger.catalog);
+    assert!(report.awaiting_choice);
+    assert!(report.error.is_none() && report.network_error.is_none());
+    assert_eq!(report.checked, 0);
+    assert_eq!(report.changed, 0);
+    assert!(report.peers.is_empty());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    assert_eq!(fs::read(pc.roots[0].join(MARKER)).unwrap(), b"offline");
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"version two");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn paused_restart_distinguishes_empty_history_from_a_damaged_ledger() {
+    use runtime::{Layout, Settings, Worker};
+
+    let dir = tempdir().unwrap();
+    let layout = Layout {
+        home: dir.path().into(),
+        data: dir.path().join("state"),
+        name: "Home".into(),
+    };
+    let root = dir.path().join("skills");
+    let settings = Settings {
+        local_only: true,
+        folders: vec![root.clone()],
+        ..Default::default()
+    };
+    let launch = |settings: Settings| {
+        let mut worker = Worker::start(layout.clone(), settings.clone());
+        worker.stop();
+        worker.take_report(&settings)
+    };
+    let empty = launch(settings.clone()).unwrap();
+    assert!(empty.history.is_empty() && empty.error.is_none());
+    assert!(!layout.data.exists());
+    fs::create_dir(&layout.data).unwrap();
+    let file = layout.data.join("ledger.json");
+    fs::write(&file, "{").unwrap();
+    assert!(launch(Settings::default()).is_none());
+    let damaged = launch(settings).unwrap();
+    assert!(damaged.error.is_some());
+    assert_eq!(fs::read(&file).unwrap(), b"{");
+    assert!(!layout.data.join("objects").exists());
+    assert!(!root.exists());
+}
+
+#[test]
+fn resuming_replaces_paused_history_with_live_updates() {
+    use runtime::{Command, Layout, Settings, Worker};
+
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "version one");
+    pc.scan();
+    pc.write(0, MARKER, "version two");
+    let layout = Layout {
+        home: pc.dir.path().into(),
+        data: pc.engine.data.clone(),
+        name: "Home".into(),
+    };
+    let mut settings = Settings {
+        local_only: true,
+        folders: pc.roots.clone(),
+        ..Default::default()
+    };
+    let mut worker = Worker::start(layout, settings.clone());
+    settings.enabled = true;
+    worker.send(Command::Configure(settings.clone())).unwrap();
+    worker.send(Command::Scan).unwrap();
+    worker.stop();
+    let report = worker.take_report(&settings).unwrap();
+    assert!(report.error.is_none() && report.checked > 0);
+    assert_eq!(report.history.len(), 1);
+    pc.check(MARKER, b"version two");
+}
+
+#[test]
 fn local_mirrors_have_independent_histories() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "first");

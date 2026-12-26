@@ -17,8 +17,8 @@ use std::{
 
 use crate::{
     activity::Activity,
-    engine::Engine,
-    model::{Backup, Catalog, ConflictMode, Exclusions, Restore, now, valid_hash},
+    engine::{Engine, read_ledger},
+    model::{Backup, Catalog, ConflictMode, Exclusions, Ledger, Restore, now, valid_hash},
     network::{Network, NetworkIssue},
     storage::{management::Removal, save_json, watched_path},
     wire::Snapshot,
@@ -237,6 +237,7 @@ pub struct PeerStatus {
 
 #[derive(Default, Clone)]
 pub struct Report {
+    pub paused: bool,
     pub rule_matches: Option<Arc<Exclusions>>,
     pub skills: Arc<Vec<(String, usize)>>,
     pub catalog: Arc<Catalog>,
@@ -264,17 +265,35 @@ impl Report {
                 || !Arc::ptr_eq(&self.catalog, &previous.catalog))
     }
 
+    fn update_history(&mut self, ledger: &Ledger) {
+        self.history = ledger.history.clone();
+        self.awaiting_choice = ledger.pending().next().is_some();
+        if !Arc::ptr_eq(&self.catalog, &ledger.catalog) {
+            self.catalog = ledger.catalog.clone();
+            self.skills = Arc::new(ledger.skill_counts());
+        }
+    }
+
+    // 停止中は同期先を開かず、比較に使う版と履歴だけを台帳から読み出す。
+    fn paused_history(data: &Path) -> Self {
+        let mut report = Self {
+            paused: true,
+            ..Default::default()
+        };
+        match read_ledger(data).context(msg("error.read_history")) {
+            Ok(Some(ledger)) => report.update_history(&ledger),
+            Ok(None) => {}
+            Err(error) => report.error = Some(Arc::new(error)),
+        }
+        report
+    }
+
     fn synced(&mut self, engine: &Engine, changed: usize) {
         self.error = None;
         self.changed += changed;
         self.checked = now();
         self.skipped = engine.skipped;
-        self.history = engine.ledger.history.clone();
-        self.awaiting_choice = engine.ledger.pending().next().is_some();
-        if !Arc::ptr_eq(&self.catalog, &engine.ledger.catalog) {
-            self.catalog = engine.ledger.catalog.clone();
-            self.skills = Arc::new(engine.ledger.skill_counts());
-        }
+        self.update_history(&engine.ledger);
         let excluded = &engine.scanner.excluded;
         if excluded.has_body_rules()
             && self
@@ -325,6 +344,9 @@ impl Worker {
                             });
                         }
                     }
+                } else if settings.configured() {
+                    let report = Report::paused_history(&layout.data);
+                    *output.lock().unwrap() = Some(report);
                 }
                 match commands.recv() {
                     Ok(Command::Configure(next)) => settings = next,
@@ -353,6 +375,16 @@ impl Worker {
             reports,
             activity,
         }
+    }
+
+    // 停止・再開の切り替え前に届いた報告では、現在の画面を更新しない。
+    #[cfg(any(test, target_os = "macos", windows))]
+    pub fn take_report(&self, settings: &Settings) -> Option<Report> {
+        self.reports
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|report| settings.configured() && report.paused != settings.enabled)
     }
 
     pub fn send(&self, command: Command) -> Result<()> {

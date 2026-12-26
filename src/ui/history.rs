@@ -242,6 +242,8 @@ impl Dashboard {
         }
         let (title, choice) = if review.is_some() {
             (t!("common.cancel"), Choice::Close)
+        } else if !self.settings.enabled {
+            (t!("history.preview"), Choice::Open(event.clone()))
         } else {
             (t!("history.choose"), Choice::Open(event.clone()))
         };
@@ -457,6 +459,9 @@ impl Dashboard {
             }
             panel = panel.child(pager);
         }
+        if !self.settings.enabled {
+            return panel;
+        }
         panel
             .child(label(t!("history.apply_hint"), 13., MUTED))
             .child(row().justify_end().child(button(
@@ -473,6 +478,9 @@ impl Dashboard {
     }
 
     pub(super) fn history_panel(&self, cx: &Context<Screen>) -> Div {
+        if self.settings.configured() && !self.settings.enabled && !self.report.paused {
+            return card().child(label(t!("preview.loading"), 14., MUTED));
+        }
         let only = self.history.conflicts_only;
         let entries = self
             .report
@@ -487,7 +495,12 @@ impl Dashboard {
             .filter(|(_, b)| waiting(b))
             .chain(entries.filter(|(_, b)| !waiting(b)));
         let total = entries.clone().count();
-        let mut list = card().child(label(t!("history.hint"), 14., MUTED));
+        let hint = if self.settings.enabled {
+            t!("history.hint")
+        } else {
+            t!("history.paused")
+        };
+        let mut list = card().child(label(hint, 14., MUTED));
         if only || self.report.history.iter().any(|b| b.conflict) {
             list =
                 list.child(row().child(clickable(
@@ -501,7 +514,7 @@ impl Dashboard {
                     cx,
                 )));
         }
-        if total == 0 {
+        if total == 0 && self.report.error.is_none() {
             list = list.child(bold(t!("history.empty"), 14., INK));
         }
         if total > ROWS {
@@ -572,8 +585,8 @@ impl Dashboard {
                     cx,
                 ));
             }
-            list = list.child(
-                line.child(clickable(
+            if self.settings.enabled {
+                line = line.child(clickable(
                     ("restore", i),
                     row()
                         .gap_2()
@@ -582,8 +595,9 @@ impl Dashboard {
                         .child(bold(t!("history.restore"), 13., TEAL)),
                     Action::Restore(Restore::File(backup.clone())),
                     cx,
-                )),
-            );
+                ));
+            }
+            list = list.child(line);
             if let Some(compared) = expanded {
                 list = list.child(compared.content.panel());
             }
