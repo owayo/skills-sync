@@ -149,9 +149,11 @@ impl Engine {
             };
             // ファイルごとの統合結果から元の版は復元できないため、反映前に各版を丸ごと保存する。
             for (root, scan) in self.roots.iter().zip(scans) {
+                // SKILL.md の削除後も追跡する補助ファイルと、今回消えたコピーを含める。
+                let range = skill_range(&event.name);
                 let observed = self.ledger.observed.get(root);
-                if !scan.files.contains_key(&marker)
-                    && !observed.is_some_and(|old| old.contains_key(&marker))
+                if scan.files.range(range.clone()).next().is_none()
+                    && !observed.is_some_and(|old| old.range(range).next().is_some())
                 {
                     continue;
                 }

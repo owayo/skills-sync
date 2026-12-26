@@ -494,6 +494,51 @@ fn local_mirrors_have_independent_histories() {
 }
 
 #[test]
+fn markerless_conflict_keeps_both_tracked_edits_after_restart() {
+    let mut pc = Pc::new();
+    let guide = "review/guide.md";
+    pc.write(0, MARKER, "skill");
+    pc.write(0, guide, "initial");
+    pc.scan();
+    fs::remove_file(pc.roots[0].join(MARKER)).unwrap();
+    pc.scan();
+    pc.check(guide, b"initial");
+
+    pc.roots.push(pc.dir.path().join("unmanaged"));
+    pc.write(2, guide, "private");
+    pc.write(0, guide, "left");
+    pc.write(1, guide, "right");
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+    pc.scan();
+    for body in ["right", "left"] {
+        pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+        assert_eq!(pc.scan(), 0);
+        let history = &pc.engine.ledger.history;
+        let event = history.last().unwrap().skill.as_ref().unwrap();
+        let versions: Vec<_> = event
+            .copies
+            .iter()
+            .map(|copy| {
+                fs::read_to_string(pc.engine.objects.join(&copy.files[guide].hash)).unwrap()
+            })
+            .collect();
+        assert!(!versions.iter().any(|text| text == "private"));
+        assert!(versions.iter().any(|text| text == "left"));
+        assert!(versions.iter().any(|text| text == "right"));
+        let index = versions.iter().position(|text| text == body).unwrap();
+        let choice = choose(&pc, index);
+        pc.engine
+            .reconcile_sources([], Some(&choice), None)
+            .unwrap();
+        for root in &pc.roots[..2] {
+            assert_eq!(fs::read_to_string(root.join(guide)).unwrap(), body);
+            assert!(!root.join(MARKER).exists());
+        }
+        assert_eq!(fs::read(pc.roots[2].join(guide)).unwrap(), b"private");
+    }
+}
+
+#[test]
 fn skill_conflict_keeps_complete_inputs_and_allows_switching_after_restart() {
     let mut pc = Pc::automatic();
     pc.write(0, MARKER, "A");
