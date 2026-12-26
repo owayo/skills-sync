@@ -922,14 +922,20 @@ fn a_case_only_file_rename_converges_in_both_directions() {
     pc.scan();
     for (from, to) in [(lower, upper), (upper, lower)] {
         fs::rename(pc.roots[0].join(from), pc.roots[0].join(to)).unwrap();
+        pc.write(0, "z/SKILL.md", to);
         pc.scan();
+        pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+        assert_eq!(pc.scan(), 0);
+        pc.check("z/SKILL.md", to.as_bytes());
         pc.check(to, b"guide");
         for root in &pc.roots {
-            assert!(fs::read_dir(root.join("review")).unwrap().any(|entry| {
-                entry.unwrap().file_name() == std::path::Path::new(to).file_name().unwrap()
-            }));
+            let names: Vec<_> = fs::read_dir(root.join("review"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != "SKILL.md")
+                .collect();
+            assert_eq!(names, [std::path::Path::new(to).file_name().unwrap()]);
         }
-        assert_eq!(pc.scan(), 0);
     }
 }
 
@@ -978,14 +984,20 @@ fn replacing_a_directory_with_a_file_syncs_in_both_directions() {
 
     fs::remove_dir_all(pc.roots[0].join(parent)).unwrap();
     pc.write(0, parent, "single file");
-    assert_eq!(pc.scan(), 2);
+    pc.write(0, "z/SKILL.md", "first");
+    assert_eq!(pc.scan(), 3);
     pc.check(parent, b"single file");
+    pc.check("z/SKILL.md", b"first");
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
     assert_eq!(pc.scan(), 0);
 
     fs::remove_file(pc.roots[1].join(parent)).unwrap();
     pc.write(1, child, "updated chapter");
-    assert_eq!(pc.scan(), 2);
+    pc.write(1, "z/SKILL.md", "second");
+    assert_eq!(pc.scan(), 3);
     pc.check(child, b"updated chapter");
+    pc.check("z/SKILL.md", b"second");
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
     assert_eq!(pc.scan(), 0);
 }
 
