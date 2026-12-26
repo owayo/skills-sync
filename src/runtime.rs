@@ -335,7 +335,11 @@ impl Worker {
                             Err(anyhow::anyhow!(msg("error.roots_changed")))
                         } else {
                             let _moving = events.begin();
-                            request.move_to_trash()
+                            crate::engine::remove_paused(
+                                &layout.data,
+                                &settings.excluded_skills,
+                                &request,
+                            )
                         };
                         let _ = reply.send(result);
                     }

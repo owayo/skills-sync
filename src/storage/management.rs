@@ -145,16 +145,35 @@ pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<V
 pub struct Removal {
     pub roots: Vec<PathBuf>,
     pub selected: Vec<Skill>,
+    pub local_only: BTreeSet<String>,
 }
 
 impl Removal {
+    #[cfg(any(test, target_os = "macos", windows))]
+    pub fn new(
+        roots: Vec<PathBuf>,
+        selected: Vec<Skill>,
+        excluded: &crate::model::Exclusions,
+    ) -> Self {
+        let local_only = selected
+            .iter()
+            .filter(|s| excluded.contains_key(&s.key))
+            .map(|s| s.key.clone())
+            .collect();
+        Self {
+            roots,
+            selected,
+            local_only,
+        }
+    }
+
     pub fn keys(&self) -> BTreeSet<String> {
         self.selected.iter().map(|s| s.key.clone()).collect()
     }
 
     // 画面から受け取ったパスは使わず、再取得したパスだけを移動する。
     // 移動を始める前に選択した全件を検証する。
-    pub fn move_to_trash(&self) -> Result<()> {
+    pub fn move_to_trash(&self, before_move: impl FnOnce() -> Result<()>) -> Result<()> {
         ensure!(!self.selected.is_empty(), msg("error.select_skill"));
         let current = inventory(&self.roots, Some(&self.keys()))?;
         ensure!(current == self.selected, msg("error.reselect"));
@@ -177,6 +196,7 @@ impl Removal {
             let dest = destinations[root].join(path.file_name().unwrap());
             moves.push((path, dest));
         }
+        before_move()?;
         for (index, (path, dest)) in moves.iter().enumerate() {
             let result = (|| -> Result<()> {
                 safe_directory(path)?;

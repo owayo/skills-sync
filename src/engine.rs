@@ -13,7 +13,7 @@ use crate::{
         random_key, text, valid_hash, validate,
     },
     storage::{
-        Scanner, check_root, excluded_path, install, management::Removal, marker_name,
+        BodyCache, Scanner, check_root, excluded_path, install, management::Removal, marker_name,
         remove_excluded, save_json,
     },
 };
@@ -97,8 +97,13 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
 
 // 除外した版と各同期先の観測は、配信や削除の判定から外して保管する。
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
+    let before = ledger.removed_by_rule.len();
+    Arc::make_mut(&mut ledger.removed_by_rule).retain(|key, rule| {
+        excluded.contains_key(key) && !excluded.is_exception(key) && excluded.rules().contains(rule)
+    });
+    let cleared = before != ledger.removed_by_rule.len();
     if excluded.is_empty() && ledger.suspended.is_empty() {
-        return false;
+        return cleared;
     }
     let catalog = Arc::make_mut(&mut ledger.catalog);
     let suspended = Arc::make_mut(&mut ledger.suspended);
@@ -106,7 +111,7 @@ fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     catalog.extend(suspended.extract_if(.., |path, _| !excluded.matches(path)));
     let restored = catalog.len() != before;
     suspended.extend(catalog.extract_if(.., |path, _| excluded.matches(path)));
-    let mut changed = restored || catalog.len() != before;
+    let mut changed = cleared || restored || catalog.len() != before;
     for (root, files) in &mut ledger.observed {
         let mut removed = Arc::make_mut(files)
             .extract_if(.., |path, _| excluded.matches(path))
@@ -120,6 +125,93 @@ fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     changed
 }
 
+pub fn read_ledger(data: &Path) -> Result<Option<Ledger>> {
+    let file = data.join("ledger.json");
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let ledger: Ledger = serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
+    ensure!(valid_hash(&ledger.device), msg("error.device_id"));
+    Ok(Some(ledger))
+}
+
+fn load_ledger(data: &Path) -> Result<Ledger> {
+    Ok(match read_ledger(data)? {
+        Some(ledger) => ledger,
+        None => Ledger {
+            device: random_key()?,
+            ..Default::default()
+        },
+    })
+}
+
+// 一時停止中も、確認した削除範囲を再検証してから、移動前にこの PC の台帳を保護する。
+fn remove_local(
+    data: &Path,
+    ledger: &mut Ledger,
+    excluded: &mut Exclusions,
+    request: &Removal,
+) -> Result<()> {
+    let mut fresh = excluded.clone();
+    BodyCache::default().resolve_rules(
+        &request.roots,
+        &mut fresh,
+        Some((ledger, &data.join("objects"))),
+    )?;
+    ensure!(
+        request
+            .selected
+            .iter()
+            .all(|skill| request.local_only.contains(&skill.key) == fresh.contains_key(&skill.key)),
+        msg("error.reselect")
+    );
+
+    let mut next = ledger.clone();
+    apply_exclusions(&mut next, &fresh);
+    validate(&next.catalog)?;
+    for key in &request.local_only {
+        if let Some(&index) = fresh.body_hits.get(key) {
+            Arc::make_mut(&mut next.removed_by_rule)
+                .insert(key.clone(), fresh.rules()[index].clone());
+        }
+    }
+
+    let file = data.join("ledger.json");
+    // 移動の途中で終了しても他の PC に削除を送らないよう、全件の確認後、
+    // 最初の移動の直前に台帳を保存する。移動が失敗したら台帳も元に戻す。
+    let mut saved = false;
+    let existed = file.try_exists()?;
+    let result = request.move_to_trash(|| {
+        if next != *ledger {
+            save_json(&file, &next)?;
+            saved = true;
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        if saved {
+            if existed {
+                save_json(&file, ledger)?;
+            } else {
+                fs::remove_file(file)?;
+            }
+        }
+        return Err(error);
+    }
+    *ledger = next;
+    *excluded = fresh;
+    Ok(())
+}
+
+pub fn remove_paused(data: &Path, excluded: &Exclusions, request: &Removal) -> Result<()> {
+    remove_local(
+        data,
+        &mut load_ledger(data)?,
+        &mut excluded.clone(),
+        request,
+    )
+}
+
 impl Engine {
     #[cfg(test)]
     pub fn open(data: &Path, paths: &[PathBuf]) -> Result<Self> {
@@ -130,15 +222,7 @@ impl Engine {
         let file = data.join("ledger.json");
         let objects = data.join("objects");
         fs::create_dir_all(&objects)?;
-        let mut ledger: Ledger = if file.try_exists()? {
-            serde_json::from_reader(std::io::BufReader::new(fs::File::open(&file)?))?
-        } else {
-            Ledger {
-                device: random_key()?,
-                ..Default::default()
-            }
-        };
-        ensure!(valid_hash(&ledger.device), msg("error.device_id"));
+        let mut ledger = load_ledger(data)?;
         let mut bindings = std::collections::BTreeMap::new();
         for path in paths {
             ensure!(path.is_absolute(), msg("error.absolute"));
@@ -234,13 +318,14 @@ impl Engine {
 
     // 承認の対象は選択したスキルに現存するファイルだけ。
     // 次のスキャンで見つかったほかの削除には通常の件数確認を適用する。
-    pub fn remove_skills(&self, request: &Removal) -> Result<String> {
+    pub fn remove_skills(&mut self, request: &Removal) -> Result<String> {
         ensure!(self.pending_delete.is_none(), msg("error.pending"));
         ensure!(
             canonical_roots(&request.roots, false)? == self.roots,
             msg("error.roots_changed")
         );
-        let keys = request.keys();
+        let mut keys = request.keys();
+        keys.retain(|key| !request.local_only.contains(key));
         let approved: Vec<_> = self
             .ledger
             .catalog
@@ -252,7 +337,12 @@ impl Engine {
             })
             .collect();
         let token = deletion_token(&approved)?;
-        request.move_to_trash()?;
+        remove_local(
+            &self.data,
+            &mut self.ledger,
+            &mut self.scanner.excluded,
+            request,
+        )?;
         Ok(token)
     }
 
