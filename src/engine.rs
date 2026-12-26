@@ -178,6 +178,9 @@ impl Engine {
             ledger
                 .suspended_observed
                 .retain(|root, _| roots.contains(root));
+            ledger
+                .suspended_imports
+                .retain(|root, _| roots.contains(root));
             ledger.bindings = bindings;
             save_json(&file, &ledger)?;
         }
@@ -301,7 +304,19 @@ impl Engine {
         let mut scans = Vec::new();
         self.skipped = 0;
         for root in &self.roots {
-            let active = self.ledger.observed.get(root).cloned().unwrap_or_default();
+            let observed = self.ledger.observed.get(root);
+            let attached = observed.is_none();
+            let deferred = self.ledger.suspended_imports.get(root);
+            if attached && !next.suspended.is_empty() {
+                // 削除済みのパスには観測を残すファイルがないため、初回確認を持ち越す。
+                let skills = next.suspended_imports.entry(root.clone()).or_default();
+                for (path, version) in next.suspended.iter() {
+                    if version.value.is_none() {
+                        skills.insert(path.split('/').next().unwrap().to_owned());
+                    }
+                }
+            }
+            let active = observed.cloned().unwrap_or_default();
             let mut old = active.clone();
             if let Some(saved) = next.suspended_observed.get_mut(root)
                 && saved
@@ -326,12 +341,12 @@ impl Engine {
             for name in names {
                 let current = scan.files.get(name);
                 let parent = self.ledger.catalog.get(name);
-                let skill = name.split('/').next().unwrap().to_lowercase();
+                let skill = name.split('/').next().unwrap();
                 ensure!(
-                    !scan.skipped.contains(&skill),
+                    !scan.skipped.contains(&skill.to_lowercase()),
                     msg("error.skill_link").with(name)
                 );
-                if held.contains(name.split('/').next().unwrap()) {
+                if held.contains(skill) {
                     continue;
                 }
                 let synced = parent.and_then(|p| p.value.as_ref());
@@ -340,21 +355,37 @@ impl Engine {
                 {
                     continue;
                 }
-                // 除外中に同期先を追加すると、ほかのスキルだけに観測がある。
-                // このパスを初めて見たときは、同期済みの版への編集とみなさない。
+                // 除外中に追加した同期先では、ほかのスキルだけに観測がある。
+                // 削除後の再作成は、新しい同期先で初めて見た場合だけ初回コピーとする。
                 if !old.contains_key(name)
-                    && synced.is_some()
-                    && let Some(blob) = current
+                    && let (Some(previous), Some(blob)) = (parent, current)
+                    && (attached
+                        || deferred.is_some_and(|skills| skills.contains(skill))
+                        || previous.value.is_some())
                 {
-                    Arc::make_mut(&mut next.history).push(Backup {
-                        path: name.clone(),
-                        blob: blob.clone(),
-                        when: crate::model::now(),
-                        conflict: true,
-                        reason: Some(ReviewReason::Import),
-                        merged: false,
-                        skill: None,
-                    });
+                    if previous.value.is_some() && !previous.is_import() {
+                        // 編集済みの版が優先されるときは初回コピーの時計を配信しない。
+                        Arc::make_mut(&mut next.history).push(Backup {
+                            path: name.clone(),
+                            blob: blob.clone(),
+                            when: crate::model::now(),
+                            conflict: true,
+                            reason: Some(ReviewReason::Import),
+                            merged: false,
+                            skill: None,
+                        });
+                    } else {
+                        // 外した同期先を再追加しても、以前の版番号を再利用しない。
+                        let writer = if previous.clock.contains_key(&actor) {
+                            random_key()?
+                        } else {
+                            actor.clone()
+                        };
+                        let mut import =
+                            Version::edit(None, &writer, Some(blob.clone()), Some(name))?;
+                        import.modified = scan.modified.get(name).copied();
+                        next.merge(name, import, &self.objects, &self.scanner.excluded)?;
+                    }
                     continue;
                 }
                 let based_on_synced =
@@ -373,6 +404,10 @@ impl Engine {
             scans.push(scan);
         }
         next.suspended_observed.retain(|_, files| !files.is_empty());
+        next.suspended_imports.retain(|_, skills| {
+            skills.retain(|skill| self.scanner.excluded.matches(skill));
+            !skills.is_empty()
+        });
         self.scanner
             .prune(scans.iter().map(|s| s.files.len()).sum());
         let remote: Vec<_> = remote.into_iter().collect();

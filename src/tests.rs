@@ -1478,6 +1478,112 @@ fn profiles_are_opt_in_and_custom_folders_survive_restart() {
 }
 
 #[test]
+fn attaching_a_deleted_skill_preserves_both_choices_across_restart() {
+    for keep_deleted in [false, true] {
+        for (reattach, excluded) in [(false, false), (true, false), (false, true)] {
+            let mut pc = Pc::new();
+            pc.write(0, MARKER, "old");
+            pc.scan();
+            if reattach {
+                // このフォルダが作った版の時計は、フォルダを外してもカタログに残る。
+                pc.engine = Engine::open(&pc.engine.data, &pc.roots[1..]).unwrap();
+            } else {
+                pc.roots.push(pc.dir.path().join("extra"));
+                pc.write(2, MARKER, "old");
+            }
+            fs::remove_dir_all(pc.roots[1].join("review")).unwrap();
+            pc.scan();
+            let deleted = pc.engine.ledger.catalog[MARKER].clone();
+            assert!(deleted.value.is_none());
+            let added = if reattach { 0 } else { 2 };
+            pc.write(added, "other/SKILL.md", "new");
+            if excluded {
+                pc.set_excluded(&["review"]);
+                pc.scan();
+                pc.check("other/SKILL.md", b"new");
+                assert_eq!(pc.engine.ledger.suspended_imports.len(), 1);
+            }
+            for _ in 0..2 {
+                pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+                pc.scan();
+                assert_eq!(pending_reason(&pc), ReviewReason::Import);
+                assert_eq!(pc.engine.ledger.catalog[MARKER], deleted);
+                assert!(pc.engine.ledger.suspended_imports.is_empty());
+                assert_eq!(pc.engine.ledger.pending().count(), 1);
+                for (index, root) in pc.roots.iter().enumerate() {
+                    assert_eq!(root.join(MARKER).exists(), index == added);
+                }
+                pc.check("other/SKILL.md", b"new");
+            }
+            let event = pc.engine.ledger.pending().next().unwrap();
+            assert_eq!(event.copies.len(), 2);
+            let index = event
+                .copies
+                .iter()
+                .position(|copy| copy.files.is_empty() == keep_deleted)
+                .unwrap();
+            let choice = choose(&pc, index);
+            pc.engine
+                .reconcile_sources([], Some(&choice), None)
+                .unwrap();
+            assert_eq!(pc.scan(), 0);
+            assert_eq!(pc.engine.ledger.pending().count(), 0);
+            if keep_deleted {
+                assert!(pc.roots.iter().all(|root| !root.join(MARKER).exists()));
+            } else {
+                pc.check(MARKER, b"old");
+            }
+        }
+    }
+}
+
+#[test]
+fn attaching_imports_in_automatic_mode_matches_the_first_scan() {
+    for [first, second] in [["blue", "red"], ["red", "blue"]] {
+        let mut simultaneous = Pc::automatic();
+        simultaneous.write(0, MARKER, first);
+        simultaneous.write(1, MARKER, second);
+        simultaneous.scan();
+        let expected = fs::read(simultaneous.roots[0].join(MARKER)).unwrap();
+        simultaneous.check(MARKER, &expected);
+
+        let mut pc = Pc::automatic();
+        pc.write(0, MARKER, first);
+        pc.scan();
+        pc.roots.push(pc.dir.path().join("extra"));
+        pc.write(2, MARKER, second);
+        pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+        pc.engine.conflict_mode = ConflictMode::Automatic;
+        pc.scan();
+        pc.check(MARKER, &expected);
+        assert_eq!(pc.scan(), 0);
+        assert_eq!(pc.engine.ledger.pending().count(), 0);
+    }
+}
+
+#[test]
+fn recreating_a_deleted_skill_in_an_existing_folder_is_an_edit() {
+    for excluded in [false, true] {
+        let mut pc = Pc::new();
+        pc.write(0, MARKER, "first");
+        pc.scan();
+        fs::remove_dir_all(pc.roots[0].join("review")).unwrap();
+        pc.scan();
+        let deleted = pc.engine.ledger.catalog[MARKER].clone();
+        if excluded {
+            pc.set_excluded(&["review"]);
+            pc.scan();
+        }
+        pc.write(1, MARKER, "recreated");
+        pc.set_excluded(&[]);
+        pc.scan();
+        pc.check(MARKER, b"recreated");
+        assert_eq!(pc.engine.ledger.pending().count(), 0);
+        assert!(pc.engine.ledger.catalog[MARKER].supersedes(&deleted));
+    }
+}
+
+#[test]
 fn attaching_a_stale_copy_keeps_the_synced_file_and_backs_up_the_import() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "original");
