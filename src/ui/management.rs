@@ -340,6 +340,7 @@ impl Dashboard {
         };
         if !next.configured() {
             self.layout.save(&next)?;
+            self.worker.send(Command::Configure(next.clone()))?;
             self.settings = next;
         } else {
             self.configure(next)?;
@@ -551,14 +552,14 @@ impl Dashboard {
                     rows.review == Some(Review::Delete) && rows.can_delete(),
                     t!("error.review_delete")
                 );
-                let request = Removal {
-                    roots: self.settings.folders.clone(),
-                    selected: rows
-                        .selected
+                let request = Removal::new(
+                    self.settings.folders.clone(),
+                    rows.selected
                         .iter()
                         .map(|&i| rows.skills[i].clone())
                         .collect(),
-                };
+                    &self.settings.excluded_skills,
+                );
                 let (reply, result) = mpsc::channel();
                 self.worker.send(Command::Remove(request, reply))?;
                 manager.removing = Some(result);

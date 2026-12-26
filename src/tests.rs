@@ -2024,10 +2024,11 @@ fn removal(pc: &Pc, names: &[&str]) -> storage::management::Removal {
         .into_iter()
         .filter(|s| names.contains(&s.name.as_str()))
         .collect();
-    storage::management::Removal {
-        roots: pc.roots.clone(),
-        selected,
-    }
+    let mut excluded = pc.engine.scanner.excluded.clone();
+    storage::BodyCache::default()
+        .resolve_rules(&pc.roots, &mut excluded, None)
+        .unwrap();
+    storage::management::Removal::new(pc.roots.clone(), selected, &excluded)
 }
 
 #[test]
@@ -2164,16 +2165,16 @@ fn selected_skills_move_to_private_trash_and_sync_without_resurrection() {
 
 #[test]
 fn batch_stops_before_moving_anything_on_a_stale_selection() {
-    let pc = Pc::new();
+    let mut pc = Pc::new();
     pc.write(0, "alpha/SKILL.md", "keep");
     pc.write(0, MARKER, "before");
     let stale = removal(&pc, &["alpha", "review"]);
     pc.write(0, MARKER, "changed after confirmation");
-    assert!(stale.move_to_trash().is_err());
+    assert!(pc.engine.remove_skills(&stale).is_err());
     assert!(pc.roots[0].join("alpha/SKILL.md").exists());
     let stale = removal(&pc, &["alpha", "review"]);
     pc.write(1, MARKER, "new location");
-    assert!(stale.move_to_trash().is_err());
+    assert!(pc.engine.remove_skills(&stale).is_err());
     assert!(!pc.roots[0].join(".skills-sync-trash").exists());
     assert!(pc.roots[1].join(MARKER).exists());
 }
@@ -2209,7 +2210,13 @@ fn paused_worker_can_remove_excluded_copies_without_a_group_or_replication() {
         data: a.engine.data.clone(),
         name: "test".into(),
     };
-    let mut worker = runtime::Worker::start(layout, runtime::Settings::default());
+    let mut worker = runtime::Worker::start(
+        layout,
+        runtime::Settings {
+            excluded_skills: a.engine.scanner.excluded.clone(),
+            ..Default::default()
+        },
+    );
     let (tx, rx) = mpsc::channel();
     worker
         .send(runtime::Command::Remove(removal(&a, &["review"]), tx))
@@ -2225,23 +2232,127 @@ fn paused_worker_can_remove_excluded_copies_without_a_group_or_replication() {
     b.check(MARKER, b"remote");
 }
 
+#[test]
+fn removing_body_excluded_copies_is_local_across_restart() {
+    use model::exclusions::Target;
+    for paused in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        let mut rules = model::Exclusions::default();
+        rules
+            .save_rule(None, Target::Body, "other keyword")
+            .unwrap();
+        rules.save_rule(None, Target::Body, "draft").unwrap();
+        a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules.clone()).unwrap();
+        a.write(0, MARKER, "public");
+        a.write(0, "review/help", "notes");
+        a.write(0, "normal/SKILL.md", "remove");
+        a.scan();
+        sync(&mut a, &mut b);
+        assert!(!a.engine.scanner.excluded.matches(MARKER));
+
+        a.write(0, MARKER, "draft");
+        storage::BodyCache::default()
+            .resolve_rules(&a.roots, &mut rules, None)
+            .unwrap();
+        assert!(rules.matches(MARKER));
+        if !paused {
+            a.scan();
+        }
+        let request = removal(&a, &["review", "normal"]);
+        if paused {
+            let layout = runtime::Layout {
+                home: a.dir.path().into(),
+                data: a.engine.data.clone(),
+                name: "test".into(),
+            };
+            let settings = runtime::Settings {
+                key: model::random_key().unwrap(),
+                folders: a.roots.clone(),
+                excluded_skills: rules.clone(),
+                ..Default::default()
+            };
+            let mut worker = runtime::Worker::start(layout, settings);
+            let (tx, rx) = std::sync::mpsc::channel();
+            worker.send(runtime::Command::Remove(request, tx)).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
+            worker.stop();
+        } else {
+            a.engine.remove_skills(&request).unwrap();
+            a.scan();
+        }
+        // 無関係のルールを外しても、削除時の一致は番号に依存しない。
+        rules.remove_rule(0);
+        for _ in 0..2 {
+            a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules.clone()).unwrap();
+            a.scan();
+            sync(&mut a, &mut b);
+            b.check(MARKER, b"public");
+            b.check("review/help", b"notes");
+            assert!(a.roots.iter().all(|r| !r.join("review").exists()));
+            assert!(!a.snapshot().catalog.contains_key(MARKER));
+            assert!(b.roots.iter().all(|r| !r.join("normal").exists()));
+        }
+        if paused {
+            rules.remove_rule(0);
+        } else {
+            rules.allow_exception("review");
+        }
+        a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules).unwrap();
+        assert!(a.engine.ledger.removed_by_rule.is_empty());
+        a.scan();
+        sync(&mut a, &mut b);
+        a.check(MARKER, b"public");
+        b.check(MARKER, b"public");
+    }
+}
+
+#[test]
+fn removal_rechecks_the_exclusion_scope_and_preserves_the_ledger_on_failure() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "public");
+    pc.scan();
+    pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, keyword_rules()).unwrap();
+    let file = pc.engine.data.join("ledger.json");
+    let saved = fs::read(&file).unwrap();
+    pc.write(0, MARKER, "社外秘");
+    let request = removal(&pc, &["review"]);
+    let stale = storage::management::Removal::new(
+        pc.roots.clone(),
+        request.selected.clone(),
+        &model::Exclusions::default(),
+    );
+    assert!(pc.engine.remove_skills(&stale).is_err());
+    assert!(!pc.roots[0].join(".skills-sync-trash").exists());
+    fs::write(pc.roots[1].join(".skills-sync-trash"), "blocked").unwrap();
+    assert!(pc.engine.remove_skills(&request).is_err());
+    assert_eq!(fs::read(file).unwrap(), saved);
+    assert!(pc.engine.ledger.removed_by_rule.is_empty());
+    assert_eq!(
+        fs::read(pc.roots[0].join(MARKER)).unwrap(),
+        "社外秘".as_bytes()
+    );
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"public");
+}
+
 #[cfg(unix)]
 #[test]
 fn management_rejects_link_substitution_and_linked_trash() {
     use std::os::unix::fs::symlink;
-    let pc = Pc::new();
+    let mut pc = Pc::new();
     pc.write(0, MARKER, "user");
     let request = removal(&pc, &["review"]);
     let original = pc.dir.path().join("elsewhere");
     let path = pc.roots[0].join("review");
     fs::rename(&path, &original).unwrap();
     symlink(&original, &path).unwrap();
-    assert!(request.move_to_trash().is_err());
+    assert!(pc.engine.remove_skills(&request).is_err());
     assert_eq!(fs::read(original.join("SKILL.md")).unwrap(), b"user");
     fs::remove_file(&path).unwrap();
     fs::rename(&original, &path).unwrap();
     symlink(&pc.roots[1], pc.roots[0].join(".skills-sync-trash")).unwrap();
-    assert!(removal(&pc, &["review"]).move_to_trash().is_err());
+    assert!(pc.engine.remove_skills(&removal(&pc, &["review"])).is_err());
     assert!(path.join("SKILL.md").exists());
     assert_eq!(fs::read_dir(&pc.roots[1]).unwrap().count(), 0);
 }

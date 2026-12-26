@@ -200,6 +200,9 @@ pub struct Ledger {
     pub bindings: BTreeMap<PathBuf, PathBuf>,
     pub observed: BTreeMap<PathBuf, Arc<Tree>>,
     pub history: Arc<Vec<Backup>>,
+    // この PC だけで削除したスキルは、本文がなくても同じルールの間は除外する。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed_by_rule: Arc<BTreeMap<String, exclusions::Rule>>,
 }
 
 pub fn now() -> u64 {

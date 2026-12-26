@@ -267,12 +267,25 @@ impl BodyCache {
         }
         // 空の同期先に切り替えた場合も、保存済みの版を復元する前に本文ルールを適用する。
         if let Some((ledger, objects)) = prior {
+            // ローカル削除で本文を退避した場合、台帳の旧版は削除時の本文と異なる。
+            // 実体が戻ったら再びその本文で判定する。ルール番号は並べ替えで変わり得る。
+            for (key, rule) in ledger.removed_by_rule.iter() {
+                if !local_skills.contains(key)
+                    && !excluded.is_exception(key)
+                    && let Some(index) = excluded.rules().iter().position(|r| r == rule)
+                {
+                    hits.insert(key.clone(), index);
+                }
+            }
             for (path, version) in ledger.catalog.iter().chain(ledger.suspended.iter()) {
                 let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
                     continue;
                 };
                 let key = skill_key(name);
-                if local_skills.contains(&key) || excluded.contains_key(&key) {
+                if local_skills.contains(&key)
+                    || hits.contains_key(&key)
+                    || excluded.contains_key(&key)
+                {
                     continue;
                 }
                 ensure!(valid_hash(&blob.hash), msg("error.invalid_file"));
