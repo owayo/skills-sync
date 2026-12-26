@@ -179,9 +179,7 @@ pub fn launch(init: Result<Session>, login: bool) {
 
 impl Dashboard {
     fn tick(&mut self, pulse: &mut Pulse, cx: &mut Context<Screen>) {
-        if let Some(report) = self.worker.reports.lock().unwrap().take()
-            && self.settings.enabled
-        {
+        if let Some(report) = self.worker.take_report(&self.settings) {
             let mut refresh = report.inventory_changed_since(&self.report);
             if let Some(applied) = &report.rule_matches
                 && applied.rules() == self.settings.excluded_skills.rules()
