@@ -131,7 +131,6 @@ impl Engine {
             }
         };
         ensure!(valid_hash(&ledger.device), msg("error.device_id"));
-        let mut detached = detach_excluded(data, &mut ledger)?;
         let mut bindings = std::collections::BTreeMap::new();
         for path in paths {
             ensure!(path.is_absolute(), msg("error.absolute"));
@@ -149,6 +148,15 @@ impl Engine {
             bindings.insert(path.clone(), root);
         }
         let roots = canonical_roots(paths, false)?;
+        // 無効な同期先を拒否したときに、前回の記録や履歴を変更しない。
+        let base = data.canonicalize()?;
+        ensure!(
+            roots
+                .iter()
+                .all(|p| !base.starts_with(p) && !p.starts_with(&base)),
+            msg("error.storage_overlap")
+        );
+        let mut detached = detach_excluded(data, &mut ledger)?;
         let mut scanner = Scanner::default();
         scanner
             .bodies
@@ -162,13 +170,6 @@ impl Engine {
             ledger.bindings = bindings;
             save_json(&file, &ledger)?;
         }
-        let base = data.canonicalize()?;
-        ensure!(
-            roots
-                .iter()
-                .all(|p| !base.starts_with(p) && !p.starts_with(&base)),
-            msg("error.storage_overlap")
-        );
         scanner.excluded = excluded;
         Ok(Self {
             data: data.to_path_buf(),
@@ -417,24 +418,21 @@ impl Engine {
                 {
                     continue;
                 }
-                let current = scan.files.get(name);
+                // 親フォルダの置き換えで削除済みの子ファイルを再度処理しない。
+                let current = observed.get(name);
                 let target = version.value.as_ref();
                 if self.scanner.matches_target(&self.objects, current, target) {
                     continue;
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());
-                install(root, &self.objects, name, current, target)
-                    .with_context(|| msg("error.write_pending").with(name))?;
-                let observed = Arc::make_mut(observed);
-                match target {
-                    Some(blob) => {
-                        observed.insert(name.clone(), blob.clone());
-                    }
-                    None => {
-                        observed.remove(name);
-                    }
-                }
-                changed += 1;
+                changed += install(
+                    root,
+                    &self.objects,
+                    name,
+                    Arc::make_mut(observed),
+                    &self.ledger.catalog,
+                )
+                .with_context(|| msg("error.write_pending").with(name))?;
             }
         }
         self.commit(finished)?;

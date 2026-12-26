@@ -38,6 +38,14 @@ impl SkillReview {
     }
 }
 
+fn history_hash(hash: &str) -> &str {
+    if crate::model::valid_hash(hash) {
+        &hash[..8]
+    } else {
+        "—"
+    }
+}
+
 fn source_time(seconds: Option<u64>) -> String {
     use chrono::{DateTime, Local};
     use std::time::{Duration, UNIX_EPOCH};
@@ -515,7 +523,7 @@ impl Dashboard {
                 "{kind}    {}    ·    {} B    ·    {}",
                 elapsed(backup.when),
                 backup.blob.size,
-                &backup.blob.hash[..8]
+                history_hash(&backup.blob.hash)
             );
             let mut line = row()
                 .gap_3()
@@ -581,6 +589,14 @@ impl Dashboard {
             }
         }
         list
+    }
+}
+
+#[test]
+fn history_hash_handles_damaged_entries() {
+    assert_eq!(history_hash(&"0123456789abcdef".repeat(4)), "01234567");
+    for hash in ["", "abc", "0123456あ", &"z".repeat(64)] {
+        assert_eq!(history_hash(hash), "—");
     }
 }
 

@@ -66,6 +66,8 @@ Both installers are unsigned. Apple has not notarized the macOS package. If macO
 
 The first sync merges the skills in the selected folders. **After that, edits and deletions travel in both directions.**
 
+If you replace a folder inside a skill with a file of the same name, Skills Sync defers the replacement wherever the folder still contains [files that stay local](docs/usage.md#files-and-limits).
+
 1. Open **Sync folders → Add or edit** on each computer. Skills Sync selects `~/.claude/skills` by default. It also selects `~/.agents/skills` and `~/.codex/skills` when they exist.
 2. Choose the folders to sync and select **Apply selection**. For example, to share `~/Tools/skills/review/SKILL.md`, choose `~/Tools/skills`.
 3. Before starting, open **Manage skills** and [turn off the switch](docs/usage.md#exclude-skills) for any skill you want to keep local.

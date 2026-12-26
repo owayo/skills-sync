@@ -730,8 +730,8 @@ fn cross_platform_paths_and_unmanaged_files_are_protected() {
             &pc.engine.roots[0],
             &pc.engine.objects,
             MARKER,
-            None,
-            pc.engine.ledger.catalog[MARKER].value.as_ref()
+            &mut model::Tree::new(),
+            &pc.engine.ledger.catalog,
         )
         .is_err()
     );
@@ -892,6 +892,111 @@ fn managed_subtrees_cannot_be_selected_as_sync_roots() {
 }
 
 #[test]
+fn rejected_root_preserves_observations_and_offline_edits() {
+    let mut pc = Pc::automatic();
+    pc.write(0, MARKER, "original");
+    pc.scan();
+    let data = &pc.engine.data;
+    let ledger = data.join("ledger.json");
+    let before = fs::read(&ledger).unwrap();
+
+    for root in [data.as_path(), pc.dir.path(), pc.engine.objects.as_path()] {
+        assert!(Engine::open(data, &[root.to_owned()]).is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+
+    pc.write(1, MARKER, "edited while offline");
+    pc.engine = Engine::open(data, &pc.roots).unwrap();
+    pc.scan();
+    pc.check(MARKER, b"edited while offline");
+    assert!(pc.engine.ledger.pending().next().is_none());
+}
+
+#[test]
+fn replacing_a_directory_with_a_file_syncs_in_both_directions() {
+    let mut pc = Pc::new();
+    let parent = "review/guide";
+    let child = "review/guide/en/intro.md";
+    pc.write(0, MARKER, "skill");
+    pc.write(0, child, "chapter");
+    pc.scan();
+
+    fs::remove_dir_all(pc.roots[0].join(parent)).unwrap();
+    pc.write(0, parent, "single file");
+    assert_eq!(pc.scan(), 2);
+    pc.check(parent, b"single file");
+    assert_eq!(pc.scan(), 0);
+
+    fs::remove_file(pc.roots[1].join(parent)).unwrap();
+    pc.write(1, child, "updated chapter");
+    assert_eq!(pc.scan(), 2);
+    pc.check(child, b"updated chapter");
+    assert_eq!(pc.scan(), 0);
+}
+
+#[test]
+fn replacing_a_directory_preserves_unmanaged_files_and_can_retry() {
+    let mut pc = Pc::new();
+    let parent = "review/guide";
+    let private = pc.roots[1].join("review/guide/.local");
+    pc.write(0, MARKER, "skill");
+    pc.write(0, "review/guide/intro.md", "chapter");
+    pc.scan();
+    fs::write(&private, "private").unwrap();
+    fs::remove_dir_all(pc.roots[0].join(parent)).unwrap();
+    pc.write(0, parent, "single file");
+
+    assert!(pc.engine.reconcile(&[], None, None).is_err());
+    assert_eq!(fs::read(&private).unwrap(), b"private");
+    assert_eq!(
+        fs::read(pc.roots[1].join("review/guide/intro.md")).unwrap(),
+        b"chapter"
+    );
+    fs::remove_file(&private).unwrap();
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+    pc.scan();
+    pc.check(parent, b"single file");
+}
+
+#[test]
+fn replacing_a_directory_checks_every_child_before_removing_any() {
+    let mut pc = Pc::new();
+    let parent = "review/guide";
+    let first = "review/guide/a.md";
+    let last = "review/guide/sub/z.md";
+    pc.write(0, MARKER, "skill");
+    pc.write(0, first, "first");
+    pc.write(0, last, "last");
+    pc.scan();
+    let mut observed = pc.engine.ledger.observed[&pc.engine.roots[1]]
+        .as_ref()
+        .clone();
+    fs::remove_dir_all(pc.roots[0].join(parent)).unwrap();
+    pc.write(0, parent, "single file");
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots[..1]).unwrap();
+    pc.scan();
+
+    // スキャン後に別のアプリが子ファイルを編集した状況を再現する。
+    pc.write(1, last, "edited");
+    let root = pc.roots[1].canonicalize().unwrap();
+    let apply = |files: &mut model::Tree| {
+        storage::install(
+            &root,
+            &pc.engine.objects,
+            parent,
+            files,
+            &pc.engine.ledger.catalog,
+        )
+    };
+    assert!(apply(&mut observed).is_err());
+    assert_eq!(fs::read(root.join(first)).unwrap(), b"first");
+    assert_eq!(fs::read(root.join(last)).unwrap(), b"edited");
+    pc.write(1, last, "last");
+    assert_eq!(apply(&mut observed).unwrap(), 3);
+    pc.check(parent, b"single file");
+}
+
+#[test]
 fn missing_root_and_bulk_deletion_are_not_silently_accepted() {
     let mut pc = Pc::new();
     for i in 0..11 {
@@ -943,8 +1048,12 @@ fn duplicate_roots_and_nested_symlinks_are_safe() {
             &pc.engine.roots[1],
             &pc.engine.objects,
             "review/out/file",
-            None,
-            pc.engine.ledger.catalog[MARKER].value.as_ref()
+            &mut model::Tree::new(),
+            &[(
+                "review/out/file".into(),
+                pc.engine.ledger.catalog[MARKER].clone()
+            )]
+            .into(),
         )
         .is_err()
     );
@@ -1654,6 +1763,19 @@ fn benchmark_body_search() {
             println!("{label} {} µs", start.elapsed().as_micros());
         }
     }
+}
+
+#[test]
+fn body_rules_do_not_invent_replacement_characters_at_read_boundaries() {
+    use model::exclusions::Target;
+    let mut rules = model::Exclusions::default();
+    rules.save_rule(None, Target::Body, "�").unwrap();
+    for offset in [32767, 32768 + 19, 32768 + 18] {
+        let text = format!("{}日本語{}", "a".repeat(offset), "b".repeat(64));
+        assert_eq!(rules.body_match(text.as_bytes()).unwrap(), None);
+    }
+    let actual = format!("{}�", "a".repeat(32768 + 19));
+    assert_eq!(rules.body_match(actual.as_bytes()).unwrap(), Some(0));
 }
 
 #[test]

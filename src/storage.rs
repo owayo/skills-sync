@@ -537,47 +537,124 @@ fn verify(path: &Path, expected: Option<&Blob>) -> Result<()> {
     }
 }
 
+fn remove_file(root: &Path, relative: &str, expected: &Blob) -> Result<()> {
+    let path = destination(root, relative)?;
+    verify(&path, Some(expected))?;
+    fs::remove_file(&path)?;
+    for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// フォルダをファイルに置き換える場合だけ、スキャンで除外した項目も含めて調べる。
+// 管理外のファイル、リンク、空のサブフォルダがあれば、何も削除せずに止める。
+fn replacement_files(
+    root: &Path,
+    relative: &str,
+    observed: &Tree,
+    catalog: &Catalog,
+) -> Result<BTreeSet<String>> {
+    let mut files = BTreeSet::new();
+    let mut pending = vec![relative.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let path = destination(root, &dir)?;
+        let mut entries = fs::read_dir(&path)?.peekable();
+        ensure!(
+            entries.peek().is_some(),
+            msg("error.concurrent").with(path.display())
+        );
+        for entry in entries {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!(msg("error.filename")))?;
+            let child = format!("{dir}/{}", name.nfc().collect::<String>());
+            let meta = entry.path().symlink_metadata()?;
+            if meta.is_dir()
+                && !linked(&meta)
+                && observed.range(skill_range(&child)).next().is_some()
+            {
+                pending.push(child);
+                continue;
+            }
+            let expected = observed
+                .get(&child)
+                .filter(|_| catalog.get(&child).is_some_and(|v| v.value.is_none()))
+                .with_context(|| msg("error.concurrent").with(entry.path().display()))?;
+            verify(&entry.path(), Some(expected))?;
+            ensure!(
+                files.insert(child.clone()),
+                msg("error.duplicate").with(child)
+            );
+        }
+    }
+    ensure!(
+        files.len() == observed.range(skill_range(relative)).count(),
+        msg("error.concurrent").with(relative)
+    );
+    Ok(files)
+}
+
 pub fn install(
     root: &Path,
     objects: &Path,
     relative: &str,
-    before: Option<&Blob>,
-    after: Option<&Blob>,
-) -> Result<()> {
+    observed: &mut Tree,
+    catalog: &Catalog,
+) -> Result<usize> {
+    let after = catalog
+        .get(relative)
+        .context(msg("error.invalid_file"))?
+        .value
+        .as_ref();
+    let Some(blob) = after else {
+        if let Some(before) = observed.get(relative) {
+            remove_file(root, relative, before)?;
+            observed.remove(relative);
+            return Ok(1);
+        }
+        return Ok(0);
+    };
     let path = destination(root, relative)?;
     let parent = path.parent().context(msg("error.no_destination"))?;
-    if let Some(blob) = after {
-        fs::create_dir_all(parent)?;
-        let mut temp = NamedTempFile::new_in(parent)?;
-        let mut source = File::open(objects.join(&blob.hash))?;
-        let n = io::copy(&mut source, &mut temp)?;
-        temp.flush()?;
-        ensure!(
-            n == blob.size && digest(File::open(temp.path())?)? == blob.hash,
-            msg("error.corrupt").with(relative)
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if blob.executable { 0o700 } else { 0o600 };
-            temp.as_file()
-                .set_permissions(fs::Permissions::from_mode(mode))?;
-        }
-        temp.as_file().sync_data()?;
-        verify(&destination(root, relative)?, before)?;
-        if before.is_none() {
-            temp.persist_noclobber(path)?;
-        } else {
-            temp.persist(path)?;
-        }
-    } else if before.is_some() {
-        verify(&path, before)?;
-        fs::remove_file(&path)?;
-        for dir in parent.ancestors().take_while(|d| *d != root) {
-            if fs::remove_dir(dir).is_err() {
-                break;
-            }
+    fs::create_dir_all(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    let mut source = File::open(objects.join(&blob.hash))?;
+    let n = io::copy(&mut source, &mut temp)?;
+    temp.flush()?;
+    ensure!(
+        n == blob.size && digest(File::open(temp.path())?)? == blob.hash,
+        msg("error.corrupt").with(relative)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if blob.executable { 0o700 } else { 0o600 };
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    temp.as_file().sync_data()?;
+    // 新しい内容を検証してから、書き込みを妨げる子ファイルだけを先に削除する。
+    let mut changed = 1;
+    if !observed.contains_key(relative) && observed.range(skill_range(relative)).next().is_some() {
+        let children = replacement_files(root, relative, observed, catalog)?;
+        for child in children {
+            remove_file(root, &child, &observed[&child])?;
+            observed.remove(&child);
+            changed += 1;
         }
     }
-    Ok(())
+    let before = observed.get(relative);
+    verify(&destination(root, relative)?, before)?;
+    if before.is_none() {
+        temp.persist_noclobber(path)?;
+    } else {
+        temp.persist(path)?;
+    }
+    observed.insert(relative.to_owned(), blob.clone());
+    Ok(changed)
 }

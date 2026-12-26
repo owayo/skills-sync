@@ -18,6 +18,8 @@ All selected folders share the same set of skills. For example, selecting `~/.cl
 
 Unchecking a folder stops syncing that location and leaves existing copies in place. Multiple links to the same directory count as one location. Sync folders cannot be nested.
 
+The settings and history folder (`~/.skills-sync`), its ancestors, and its subfolders cannot be sync folders. If the app detects an overlap, it stops and keeps the previous sync records intact.
+
 If a skill already exists in several folders, see [How same-name skills sync](conflicts.md#how-same-name-skills-sync).
 
 ## Files and limits
@@ -31,6 +33,8 @@ Each sync folder contains skills in the form `<skill-name>/SKILL.md` and their s
 | Other files | Some private keys and temporary files. The app cannot detect every sensitive file. |
 
 The app reports errors for links inside skills, incompatible names, and name collisions. Files can be up to 512 MiB each and 8 GiB in total. Transfers use chunks of up to 60 KiB. The file list can hold 50,000 entries including deletion records, and transfer metadata is limited to 16 MiB.
+
+For example, if you replace the folder containing `review/guide/intro.md` with a single file named `review/guide`, the change also applies to the other copies. If a destination folder contains a local file such as `.local`, Skills Sync defers the replacement. Move any local files you want to keep outside the sync folder, then scan again.
 
 ## Exclude skills
 

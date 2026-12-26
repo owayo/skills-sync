@@ -2,7 +2,7 @@ use super::skill_key;
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Read, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, io::Read, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,11 +189,18 @@ impl Exclusions {
         let mut kept = 0;
         loop {
             let n = input.read(&mut buf[kept..])?;
-            if n == 0 {
-                return Ok(None);
-            }
             let end = kept + n;
-            let text = skill_key(&String::from_utf8_lossy(&buf[..end]));
+            let bytes = &buf[..end];
+            // 末尾の未完成の文字は次の読み込みに回す。途中で代替文字に変換すると、
+            // 正しい UTF-8 の本文が代替文字を含むルールに一致してしまう。
+            let chunk = match str::from_utf8(bytes) {
+                Ok(s) => Cow::Borrowed(s),
+                Err(e) if n > 0 && e.error_len().is_none() => {
+                    String::from_utf8_lossy(&bytes[..e.valid_up_to()])
+                }
+                Err(_) => String::from_utf8_lossy(bytes),
+            };
+            let text = skill_key(&chunk);
             if let Some(i) = self
                 .rules
                 .iter()
@@ -201,8 +208,17 @@ impl Exclusions {
             {
                 return Ok(Some(i));
             }
-            kept = end.min(overlap);
-            buf.copy_within(end - kept..end, 0);
+            if n == 0 {
+                return Ok(None);
+            }
+            let start = end.saturating_sub(overlap);
+            // 次の検索範囲も文字の先頭から始める。変換済みの文字列は元のバイト位置と対応しない。
+            let start = match chunk {
+                Cow::Borrowed(s) => s.floor_char_boundary(start),
+                Cow::Owned(_) => start,
+            };
+            kept = end - start;
+            buf.copy_within(start..end, 0);
         }
     }
 
