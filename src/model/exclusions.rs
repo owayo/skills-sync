@@ -2,7 +2,8 @@ use super::skill_key;
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::BTreeMap, io::Read, sync::Arc};
+use std::{collections::BTreeMap, io::Read, sync::Arc};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -172,8 +173,6 @@ impl Exclusions {
         self.rules.iter().position(|rule| rule.matches_name(key))
     }
 
-    // 長い行も含めて全文を検索する。UTF-8 の文字や分解表記が
-    // 読み込みの境界をまたいでも判定できるように末尾を残す。
     pub fn body_match(&self, mut input: impl Read) -> Result<Option<usize>> {
         let Some(longest) = self
             .rules
@@ -184,42 +183,59 @@ impl Exclusions {
         else {
             return Ok(None);
         };
-        let overlap = 4 * longest + 8;
-        let mut buf = vec![0; 32 * 1024 + overlap];
+        const CHUNK: usize = 32 * 1024;
+        let mut buf = vec![0; CHUNK];
         let mut kept = 0;
-        loop {
-            let n = input.read(&mut buf[kept..])?;
+        let mut error = None;
+        let chunks = std::iter::from_fn(|| {
+            let n = input
+                .read(&mut buf[kept..])
+                .map_err(|e| error = Some(e))
+                .ok()?;
             let end = kept + n;
+            if end == 0 {
+                return None;
+            }
+            // 不正なバイトが途中にあっても、末尾の未完成の UTF-8 だけは次に回す。
             let bytes = &buf[..end];
-            // 末尾の未完成の文字は次の読み込みに回す。途中で代替文字に変換すると、
-            // 正しい UTF-8 の本文が代替文字を含むルールに一致してしまう。
-            let chunk = match str::from_utf8(bytes) {
-                Ok(s) => Cow::Borrowed(s),
-                Err(e) if n > 0 && e.error_len().is_none() => {
-                    String::from_utf8_lossy(&bytes[..e.valid_up_to()])
-                }
-                Err(_) => String::from_utf8_lossy(bytes),
+            let cut = if n > 0
+                && let Some(i) = bytes.iter().rposition(|b| !matches!(b, 0x80..=0xbf))
+                && str::from_utf8(&bytes[i..]).is_err_and(|e| e.error_len().is_none())
+            {
+                i
+            } else {
+                end
             };
-            let text = skill_key(&chunk);
-            if let Some(i) = self
-                .rules
+            let chars = String::from_utf8_lossy(&bytes[..cut])
+                .to_lowercase()
+                .chars()
+                .collect::<Vec<_>>();
+            kept = end - cut;
+            buf.copy_within(cut..end, 0);
+            Some(chars)
+        });
+        let find = |text: &str| {
+            self.rules
                 .iter()
                 .position(|r| r.uses_body() && text.contains(&r.needle))
-            {
-                return Ok(Some(i));
+        };
+        // 読み込みをまたいで NFC に変換し、後続の結合文字で変わらない文字だけを検索する。
+        // 検索窓は読み込みより小さくし、手前で一致したら次の読み込みを待たずに返す。
+        let mut window = String::with_capacity(CHUNK / 2 + 3);
+        let matched = chunks.flatten().nfc().find_map(|ch| {
+            window.push(ch);
+            if window.len() < CHUNK / 2 {
+                return None;
             }
-            if n == 0 {
-                return Ok(None);
-            }
-            let start = end.saturating_sub(overlap);
-            // 次の検索範囲も文字の先頭から始める。変換済みの文字列は元のバイト位置と対応しない。
-            let start = match chunk {
-                Cow::Borrowed(s) => s.floor_char_boundary(start),
-                Cow::Owned(_) => start,
-            };
-            kept = end - start;
-            buf.copy_within(start..end, 0);
+            let hit = find(&window);
+            let start = window.floor_char_boundary(window.len().saturating_sub(longest - 1));
+            window.drain(..start);
+            hit
+        });
+        if let Some(e) = error {
+            return Err(e.into());
         }
+        Ok(matched.or_else(|| find(&window)))
     }
 
     #[cfg(any(test, target_os = "macos", windows))]
