@@ -287,19 +287,55 @@ impl BodyCache {
     }
 }
 
-// 明示的に選択された同期先だけを解決する。走査後に作られた
-// ジャンクションを含め、その配下のリンクはたどらない。
-fn destination(root: &Path, relative: &str) -> Result<PathBuf> {
-    check_path(relative)?;
-    ensure!(root.canonicalize()? == root, msg("error.changed_root"));
-    let mut dest = root.to_path_buf();
-    for part in relative.split('/') {
-        dest.push(part);
-        if let Some(meta) = metadata(&dest)? {
-            ensure!(!linked(&meta), msg("error.link_write").with(relative));
+// 台帳のキーは NFC で統一し、実際の名前と違う部分だけを同期先ごとに記録する。
+pub struct LocalPaths {
+    root: PathBuf,
+    spellings: BTreeMap<String, String>,
+}
+
+impl LocalPaths {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            spellings: BTreeMap::new(),
         }
     }
-    Ok(dest)
+
+    // 走査後に作られたジャンクションを含め、同期先の配下のリンクはたどらない。
+    fn destination(&self, relative: &str) -> Result<PathBuf> {
+        check_path(relative)?;
+        ensure!(
+            self.root.canonicalize()? == self.root,
+            msg("error.changed_root")
+        );
+        let mut dest = self.root.clone();
+        let mut end = 0;
+        for part in relative.split('/') {
+            end += part.len();
+            let actual = self.spellings.get(&relative[..end]);
+            dest.push(actual.map_or(part, String::as_str));
+            if let Some(meta) = metadata(&dest)? {
+                ensure!(!linked(&meta), msg("error.link_write").with(relative));
+            }
+            end += 1;
+        }
+        Ok(dest)
+    }
+}
+
+#[test]
+fn destination_uses_recorded_components_even_on_normalization_insensitive_volumes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut paths = LocalPaths::new(&root);
+    paths.spellings.insert("café".into(), "cafe\u{301}".into());
+    paths
+        .spellings
+        .insert("café/résumé".into(), "re\u{301}sume\u{301}".into());
+    assert_eq!(
+        paths.destination("café/résumé/new.md").unwrap(),
+        root.join("cafe\u{301}/re\u{301}sume\u{301}/new.md")
+    );
 }
 
 #[cfg(unix)]
@@ -356,8 +392,8 @@ pub struct Scanner {
     line_endings: BTreeMap<Blob, Blob>,
 }
 
-#[derive(Default)]
 pub struct Scan {
+    pub paths: LocalPaths,
     pub files: std::sync::Arc<Tree>,
     pub modified: BTreeMap<String, u64>,
     pub skipped: BTreeSet<String>,
@@ -408,21 +444,39 @@ impl Scanner {
         previous: &Tree,
     ) -> Result<Scan> {
         ensure!(root.canonicalize()? == root, msg("error.link_changed"));
-        let mut scan = Scan::default();
+        let mut scan = Scan {
+            paths: LocalPaths::new(root),
+            files: Default::default(),
+            modified: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+        };
         let mut pending = vec![(root.to_owned(), String::new(), false)];
         while let Some((dir, prefix, tracked_only)) = pending.pop() {
+            let mut names = BTreeSet::new();
             for item in fs::read_dir(&dir)? {
                 let item = item?;
-                let name: String = item
+                let actual = item
                     .file_name()
                     .into_string()
-                    .map_err(|_| anyhow::anyhow!(msg("error.filename")))?
-                    .nfc()
-                    .collect();
+                    .map_err(|_| anyhow::anyhow!(msg("error.filename")))?;
+                let name: String = actual.nfc().collect();
                 if ignored(&name, prefix.is_empty())
                     || prefix.is_empty() && self.excluded.matches(&name)
                 {
                     continue;
+                }
+                // 同じキーの別フォルダを一つのツリーとして取り込まない。
+                ensure!(
+                    names.insert(name.clone()),
+                    msg("error.duplicate").with(&name)
+                );
+                if actual != name {
+                    let key = if prefix.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    scan.paths.spellings.insert(key, actual);
                 }
                 let path = item.path();
                 let meta = path.symlink_metadata()?;
@@ -549,11 +603,11 @@ fn verify(path: &Path, expected: Option<&Blob>) -> Result<()> {
     }
 }
 
-fn remove_file(root: &Path, relative: &str, expected: &Blob) -> Result<()> {
-    let path = destination(root, relative)?;
+fn remove_tracked_file(paths: &LocalPaths, relative: &str, expected: &Blob) -> Result<()> {
+    let path = paths.destination(relative)?;
     verify(&path, Some(expected))?;
     fs::remove_file(&path)?;
-    for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+    for dir in path.ancestors().skip(1).take_while(|d| *d != paths.root) {
         if fs::remove_dir(dir).is_err() {
             break;
         }
@@ -564,7 +618,7 @@ fn remove_file(root: &Path, relative: &str, expected: &Blob) -> Result<()> {
 // フォルダをファイルに置き換える場合だけ、スキャンで除外した項目も含めて調べる。
 // 管理外のファイル、リンク、空のサブフォルダがあれば、何も削除せずに止める。
 fn replacement_files(
-    root: &Path,
+    paths: &LocalPaths,
     relative: &str,
     observed: &Tree,
     catalog: &Catalog,
@@ -572,7 +626,7 @@ fn replacement_files(
     let mut files = BTreeSet::new();
     let mut pending = vec![relative.to_owned()];
     while let Some(dir) = pending.pop() {
-        let path = destination(root, &dir)?;
+        let path = paths.destination(&dir)?;
         let mut entries = fs::read_dir(&path)?.peekable();
         ensure!(
             entries.peek().is_some(),
@@ -612,7 +666,7 @@ fn replacement_files(
 }
 
 pub fn install(
-    root: &Path,
+    paths: &LocalPaths,
     objects: &Path,
     relative: &str,
     observed: &mut Tree,
@@ -625,13 +679,13 @@ pub fn install(
         .as_ref();
     let Some(blob) = after else {
         if let Some(before) = observed.get(relative) {
-            remove_file(root, relative, before)?;
+            remove_tracked_file(paths, relative, before)?;
             observed.remove(relative);
             return Ok(1);
         }
         return Ok(0);
     };
-    let path = destination(root, relative)?;
+    let path = paths.destination(relative)?;
     let parent = path.parent().context(msg("error.no_destination"))?;
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
@@ -653,9 +707,9 @@ pub fn install(
     // 新しい内容を検証してから、書き込みを妨げる子ファイルだけを先に削除する。
     let mut changed = 1;
     if !observed.contains_key(relative) && observed.range(skill_range(relative)).next().is_some() {
-        let children = replacement_files(root, relative, observed, catalog)?;
+        let children = replacement_files(paths, relative, observed, catalog)?;
         for child in children {
-            remove_file(root, &child, &observed[&child])?;
+            remove_tracked_file(paths, &child, &observed[&child])?;
             observed.remove(&child);
             changed += 1;
         }
@@ -666,7 +720,7 @@ pub fn install(
         // 実際の名前が削除予定の旧名と一致する場合だけ、先にそのファイルを外す。
         let actual = path.canonicalize()?;
         let old: String = actual
-            .strip_prefix(root)?
+            .strip_prefix(&paths.root)?
             .to_str()
             .context(msg("error.filename"))?
             .replace(std::path::MAIN_SEPARATOR, "/")
@@ -676,13 +730,13 @@ pub fn install(
             && catalog.get(&old).is_some_and(|v| v.value.is_none())
             && let Some(expected) = observed.get(&old)
         {
-            remove_file(root, &old, expected)?;
+            remove_tracked_file(paths, &old, expected)?;
             observed.remove(&old);
             changed += 1;
         }
     }
     let before = observed.get(relative);
-    verify(&destination(root, relative)?, before)?;
+    verify(&paths.destination(relative)?, before)?;
     if before.is_none() {
         temp.persist_noclobber(path)?;
     } else {
