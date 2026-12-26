@@ -1073,6 +1073,39 @@ fn a_case_only_file_rename_converges_in_both_directions() {
 }
 
 #[test]
+fn interrupted_marker_install_retries_without_stranding_helpers() {
+    for helper in ["review/A.md", "review/Z.md"] {
+        for restart in [false, true] {
+            let mut pc = Pc::new();
+            pc.write(0, MARKER, "marker");
+            pc.write(0, helper, "helper");
+            pc.scan();
+            // 元の同期先からオブジェクトを再取得できないよう、空の同期先に切り替える。
+            pc.roots = vec![pc.dir.path().join("empty")];
+            pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+            let marker = pc.engine.ledger.catalog[MARKER].value.as_ref().unwrap();
+            let object = pc.engine.objects.join(&marker.hash);
+            let saved = pc.dir.path().join("unavailable");
+            fs::rename(&object, &saved).unwrap();
+            assert!(pc.engine.reconcile(&[], None, None).is_err());
+            assert!(!pc.roots[0].join(helper).exists());
+            fs::rename(saved, object).unwrap();
+
+            if restart {
+                pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+            }
+            assert_eq!(pc.scan(), 2);
+            assert_eq!(pc.engine.skipped, 0);
+            pc.check(MARKER, b"marker");
+            pc.check(helper, b"helper");
+            pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+            assert_eq!(pc.scan(), 0);
+            assert_eq!(pc.engine.skipped, 0);
+        }
+    }
+}
+
+#[test]
 fn interrupted_install_does_not_turn_an_unseen_edit_into_a_successor() {
     for delete in [false, true] {
         let mut pc = Pc::new();
