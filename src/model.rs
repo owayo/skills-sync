@@ -1,7 +1,7 @@
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -193,6 +193,9 @@ pub struct Ledger {
     // 除外解除後の最初のスキャンが成功するまで、各同期先で最後に見た版を残す。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspended_observed: BTreeMap<PathBuf, Arc<Tree>>,
+    // 除外中に追加した同期先で、削除記録のあるスキルをまだ確認していない場合に限る。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suspended_imports: BTreeMap<PathBuf, BTreeSet<String>>,
     #[serde(default)]
     pub bindings: BTreeMap<PathBuf, PathBuf>,
     pub observed: BTreeMap<PathBuf, Arc<Tree>>,
@@ -287,6 +290,10 @@ fn merge_actor(a: &Clock, b: &Clock) -> Result<String> {
 }
 
 impl Version {
+    pub fn is_import(&self) -> bool {
+        self.origin == Origin::Import
+    }
+
     fn review_reason(&self, incoming: &Self, concurrent: bool) -> Option<ReviewReason> {
         if self.clock == incoming.clock {
             return Some(ReviewReason::Divergent);
