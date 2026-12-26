@@ -409,8 +409,8 @@ impl Scanner {
     ) -> Result<Scan> {
         ensure!(root.canonicalize()? == root, msg("error.link_changed"));
         let mut scan = Scan::default();
-        let mut pending = vec![(root.to_owned(), String::new())];
-        while let Some((dir, prefix)) = pending.pop() {
+        let mut pending = vec![(root.to_owned(), String::new(), false)];
+        while let Some((dir, prefix, tracked_only)) = pending.pop() {
             for item in fs::read_dir(&dir)? {
                 let item = item?;
                 let name: String = item
@@ -433,7 +433,8 @@ impl Scanner {
                     }
                     let marker = format!("{name}/SKILL.md");
                     // SKILL.md が消えても、前回記録した補助ファイルの変更は追跡する。
-                    if !has_marker(&path)? && previous.range(skill_range(&name)).next().is_none() {
+                    let missing_marker = !has_marker(&path)?;
+                    if missing_marker && previous.range(skill_range(&name)).next().is_none() {
                         // 同時編集で SKILL.md が復活しても、空の追跡済みフォルダにだけ書き戻す。
                         if catalog.contains_key(&marker) && fs::read_dir(&path)?.next().is_none() {
                             continue;
@@ -442,14 +443,25 @@ impl Scanner {
                         continue;
                     }
                     check_path(&marker)?;
-                    pending.push((path, name));
+                    pending.push((path, name, missing_marker));
                     continue;
                 }
                 let relative = format!("{prefix}/{name}");
+                // SKILL.md がない間は、別用途で追加されたファイルを取り込まない。
+                if tracked_only {
+                    let tracked = if meta.is_dir() {
+                        previous.range(skill_range(&relative)).next().is_some()
+                    } else {
+                        previous.contains_key(&relative)
+                    };
+                    if !tracked {
+                        continue;
+                    }
+                }
                 check_path(&relative)?;
                 ensure!(!linked(&meta), msg("error.check_link").with(relative));
                 if meta.is_dir() {
-                    pending.push((path, relative));
+                    pending.push((path, relative, tracked_only));
                     continue;
                 }
                 ensure!(
@@ -645,6 +657,27 @@ pub fn install(
         for child in children {
             remove_file(root, &child, &observed[&child])?;
             observed.remove(&child);
+            changed += 1;
+        }
+    } else if !observed.contains_key(relative)
+        && metadata(&path)?.is_some_and(|m| m.is_file() && !linked(&m))
+    {
+        // 大文字と小文字を区別しない保存先では、新しい表記でも旧ファイルが見える。
+        // 実際の名前が削除予定の旧名と一致する場合だけ、先にそのファイルを外す。
+        let actual = path.canonicalize()?;
+        let old: String = actual
+            .strip_prefix(root)?
+            .to_str()
+            .context(msg("error.filename"))?
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .nfc()
+            .collect();
+        if old.to_lowercase() == relative.to_lowercase()
+            && catalog.get(&old).is_some_and(|v| v.value.is_none())
+            && let Some(expected) = observed.get(&old)
+        {
+            remove_file(root, &old, expected)?;
+            observed.remove(&old);
             changed += 1;
         }
     }

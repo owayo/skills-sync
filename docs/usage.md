@@ -24,7 +24,11 @@ If a skill already exists in several folders, see [How same-name skills sync](co
 
 ## Files and limits
 
-Each sync folder contains skills in the form `<skill-name>/SKILL.md` and their supporting files. A nested file such as `<skill-name>/examples/SKILL.md` counts toward its parent skill’s file total. The following items stay local.
+Each sync folder contains skills in the form `<skill-name>/SKILL.md` and their supporting files. A nested file such as `<skill-name>/examples/SKILL.md` counts toward its parent skill’s file total.
+
+If you delete `SKILL.md`, edits and deletions to previously synced supporting files still sync from that location. New files stay local until you restore `SKILL.md`.
+
+The following items stay local.
 
 | Excluded items | Names or conditions |
 | --- | --- |

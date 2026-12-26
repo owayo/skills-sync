@@ -8,6 +8,8 @@ Open History and find the version of the file you want to restore. If the curren
 
 You can also use Restore when History lists individual files from a conflict.
 
+If sync stops before an edit reaches another folder and you edit the older copy there, Skills Sync treats the edits as independent when it resumes. If Safe mode asks you to choose a version, review both copies first.
+
 ## Choose a complete skill after a conflict
 
 History groups all files that conflicted in the same skill during one sync. **Skills Sync waits for your choice before writing or transferring that skill.** Other skills keep syncing, and non-overlapping changes can still merge automatically.

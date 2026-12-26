@@ -913,6 +913,61 @@ fn rejected_root_preserves_observations_and_offline_edits() {
 }
 
 #[test]
+fn a_case_only_file_rename_converges_in_both_directions() {
+    let mut pc = Pc::new();
+    let lower = "review/guide.md";
+    let upper = "review/GUIDE.md";
+    pc.write(0, MARKER, "skill");
+    pc.write(0, lower, "guide");
+    pc.scan();
+    for (from, to) in [(lower, upper), (upper, lower)] {
+        fs::rename(pc.roots[0].join(from), pc.roots[0].join(to)).unwrap();
+        pc.scan();
+        pc.check(to, b"guide");
+        for root in &pc.roots {
+            assert!(fs::read_dir(root.join("review")).unwrap().any(|entry| {
+                entry.unwrap().file_name() == std::path::Path::new(to).file_name().unwrap()
+            }));
+        }
+        assert_eq!(pc.scan(), 0);
+    }
+}
+
+#[test]
+fn interrupted_install_does_not_turn_an_unseen_edit_into_a_successor() {
+    for delete in [false, true] {
+        let mut pc = Pc::new();
+        pc.write(0, MARKER, "original");
+        pc.scan();
+        // 先に書くパスを空のフォルダで塞ぎ、台帳保存後の反映だけを中断する。
+        let blocked = pc.roots[1].join("review/AAA");
+        fs::create_dir(&blocked).unwrap();
+        pc.write(0, "review/AAA", "new");
+        pc.write(0, MARKER, "first edit");
+        assert!(pc.engine.reconcile(&[], None, None).is_err());
+        assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"original");
+        fs::remove_dir(blocked).unwrap();
+        if delete {
+            fs::remove_file(pc.roots[1].join(MARKER)).unwrap();
+        } else {
+            pc.write(1, MARKER, "independent edit");
+        }
+        pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+        pc.scan();
+        if delete {
+            pc.check(MARKER, b"first edit");
+        } else {
+            assert!(pc.engine.ledger.pending().any(|s| s.name == "review"));
+            assert_eq!(fs::read(pc.roots[0].join(MARKER)).unwrap(), b"first edit");
+            assert_eq!(
+                fs::read(pc.roots[1].join(MARKER)).unwrap(),
+                b"independent edit"
+            );
+        }
+    }
+}
+
+#[test]
 fn replacing_a_directory_with_a_file_syncs_in_both_directions() {
     let mut pc = Pc::new();
     let parent = "review/guide";
@@ -1283,6 +1338,29 @@ fn unrelated_folder_is_never_imported_on_a_later_pass() {
     pc.scan();
     assert!(!pc.roots[0].join("review/private.txt").exists());
     assert!(!pc.roots[1].join(MARKER).exists());
+}
+
+#[test]
+fn markerless_folders_do_not_publish_new_files() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "skill");
+    pc.write(0, "review/docs/guide.md", "old");
+    pc.scan();
+    fs::remove_file(pc.roots[0].join(MARKER)).unwrap();
+    pc.write(0, "review/docs/guide.md", "updated");
+    pc.write(0, "review/docs/local.md", "private");
+    pc.write(0, "review/new/data.txt", "private");
+    pc.scan();
+    pc.scan();
+    pc.check("review/docs/guide.md", b"updated");
+    for path in ["review/docs/local.md", "review/new/data.txt"] {
+        assert!(!pc.engine.ledger.catalog.contains_key(path));
+        assert!(!pc.roots[1].join(path).exists());
+    }
+    pc.write(0, MARKER, "restored");
+    pc.scan();
+    pc.check("review/docs/local.md", b"private");
+    pc.check("review/new/data.txt", b"private");
 }
 
 #[test]

@@ -338,6 +338,11 @@ impl Engine {
                 let based_on_synced =
                     text::equivalent(&self.objects, old.get(name), synced).then_some(name.as_str());
                 let mut edit = Version::edit(parent, &actor, current.cloned(), based_on_synced)?;
+                if old.contains_key(name) && based_on_synced.is_none() {
+                    // 書き込みの中断後は、台帳だけが先の版に進んでいることがある。
+                    // この同期先が見ていない変更は引き継がず、並行した編集として扱う。
+                    edit.clock.retain(|writer, _| writer == &actor);
+                }
                 edit.modified = scan.modified.get(name).copied();
                 next.merge(name, edit, &self.objects, &self.scanner.excluded)?;
             }
