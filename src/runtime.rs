@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     env, fs,
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -403,10 +403,6 @@ fn run(
     )?;
     engine.scanner.activity = activity.clone();
     engine.conflict_mode = settings.conflict_mode;
-    let mut report = Report {
-        folders: engine.roots.len(),
-        ..Default::default()
-    };
     let (tx, events) = mpsc::sync_channel(1);
     // 連続する通知は一度のスキャンにまとめる。通知の欠落や再帰監視に
     // 対応しないボリュームを考慮し、定期スキャンも続ける。
@@ -439,16 +435,44 @@ fn run(
         Ok(watcher)
     })
     .ok();
+    Ok(sync_loop(
+        layout,
+        settings,
+        engine,
+        network_key,
+        commands,
+        &events,
+        |report| {
+            *output.lock().unwrap() = Some(report.clone());
+        },
+    ))
+}
+
+fn sync_loop(
+    layout: &Layout,
+    settings: &Settings,
+    mut engine: Engine,
+    network_key: Option<[u8; 32]>,
+    commands: &Receiver<Command>,
+    events: &Receiver<()>,
+    mut notify: impl FnMut(&Report),
+) -> Settings {
+    let activity = engine.scanner.activity.clone();
+    let mut report = Report {
+        folders: engine.roots.len(),
+        ..Default::default()
+    };
     let mut network: Option<Network> = None;
     let mut pending: BTreeMap<String, (Catalog, ConflictMode)> = BTreeMap::new();
     let mut due = Instant::now();
     let mut stable = due;
     let mut full = due + Duration::from_secs(300);
-    let mut restore = None;
+    let mut restores = VecDeque::new();
+    let mut restore_error = None;
     let mut approval = None;
     loop {
         match commands.recv_timeout(Duration::from_millis(100)) {
-            Ok(Command::Configure(next)) => return Ok(next),
+            Ok(Command::Configure(next)) => return next,
             Ok(cmd) => {
                 match cmd {
                     Command::Remove(request, reply) => {
@@ -459,15 +483,30 @@ fn run(
                         });
                         let _ = reply.send(result);
                     }
-                    Command::Restore(request) => restore = Some(request),
-                    Command::CancelRestore => restore = None,
-                    Command::Approve(token) => approval = Some(token),
+                    Command::Restore(request) => restores.push_back(request),
+                    Command::CancelRestore => {
+                        if report.pending_restore {
+                            restores.pop_front();
+                            report.pending_restore = false;
+                            report.pending_delete = None;
+                            approval = None;
+                        }
+                    }
+                    Command::Approve(token) => {
+                        if report
+                            .pending_delete
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &token)
+                        {
+                            approval = Some(token);
+                        }
+                    }
                     Command::Scan => engine.scanner.invalidate(),
                     Command::Configure(_) => unreachable!(),
                 }
                 due = Instant::now();
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Settings::default()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Settings::default(),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if events.try_recv().is_ok() {
@@ -503,9 +542,9 @@ fn run(
                         due = Instant::now();
                     }
                 }
-                *output.lock().unwrap() = Some(report.clone());
+                notify(&report);
             } else if old != report.network_error {
-                *output.lock().unwrap() = Some(report.clone());
+                notify(&report);
             }
         }
         if Instant::now() < due.max(stable) {
@@ -515,6 +554,13 @@ fn run(
             engine.scanner.invalidate();
             full = Instant::now() + Duration::from_secs(300);
         }
+        // 通常の一括削除と復元に伴う削除の承認を混ぜない。
+        let restore =
+            if report.pending_restore || (report.pending_delete.is_none() && approval.is_none()) {
+                restores.front()
+            } else {
+                None
+            };
         let result = engine.reconcile_sources(
             pending.iter().map(|(id, (catalog, mode))| {
                 let name = report
@@ -523,7 +569,7 @@ fn run(
                     .map_or(id.as_str(), |peer| peer.name.as_str());
                 (name, catalog, *mode)
             }),
-            restore.as_ref(),
+            restore,
             approval.take().as_deref(),
         );
         report.pending_delete = engine.pending_delete.clone();
@@ -531,8 +577,9 @@ fn run(
         match result {
             Ok(changed) => {
                 pending.clear();
-                restore = None;
                 report.synced(&engine, changed);
+                // 画面は最新の報告だけを読むため、後続の成功で途中の失敗を隠さない。
+                report.error = restore_error.clone();
                 if let Some(key) = network_key {
                     // ポートが使用中でもローカル同期を続ける。古いカタログの配信を止め、
                     // 次のスキャンで接続を再試行する。
@@ -547,12 +594,204 @@ fn run(
             }
             Err(e) => {
                 report.error = Some(Arc::new(e));
-                if report.pending_delete.is_none() {
-                    restore = None;
+                if restore.is_some() && !report.pending_restore {
+                    restore_error = report.error.clone();
                 }
             }
         }
-        *output.lock().unwrap() = Some(report.clone());
-        due = Instant::now() + Duration::from_secs(30);
+        // 承認待ちの間は対象を先頭に残し、後続の復元を保留する。
+        if restore.is_some() && !report.pending_restore {
+            restores.pop_front();
+        }
+        notify(&report);
+        if restores.is_empty() {
+            restore_error = None;
+        }
+        due = if !restores.is_empty() && report.pending_delete.is_none() {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_secs(30)
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_restores(
+        engine: Engine,
+        requests: [Restore; 2],
+        check: impl FnOnce(&Sender<Command>, &Receiver<Report>),
+    ) {
+        let layout = Layout {
+            data: engine.data.clone(),
+            home: engine.data.parent().unwrap().into(),
+            name: "Test".into(),
+        };
+        let settings = Settings {
+            enabled: true,
+            local_only: true,
+            folders: engine.roots.clone(),
+            ..Default::default()
+        };
+        thread::scope(|scope| {
+            let (send, commands) = mpsc::channel();
+            let (change, events) = mpsc::channel();
+            let (output, reports) = mpsc::channel();
+            // 最初の復元依頼と同時に通知を受け、待機中に二つ目の依頼を読む。
+            change.send(()).unwrap();
+            for request in requests {
+                send.send(Command::Restore(request)).unwrap();
+            }
+            scope.spawn(move || {
+                sync_loop(
+                    &layout,
+                    &settings,
+                    engine,
+                    None,
+                    &commands,
+                    &events,
+                    |report| {
+                        let _ = output.send(report.clone());
+                    },
+                );
+            });
+            check(&send, &reports);
+        });
+    }
+
+    fn next_report(reports: &Receiver<Report>) -> Report {
+        reports.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    fn two_files() -> (tempfile::TempDir, Engine, [Backup; 2]) {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = ["one", "two"].map(|name| temp.path().join(name));
+        let mut engine = Engine::open(&temp.path().join("state"), &roots).unwrap();
+        let paths = ["a/SKILL.md", "b/SKILL.md"];
+        for value in ["old", "new"] {
+            for path in paths {
+                let file = roots[0].join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, value).unwrap();
+            }
+            engine.scanner.invalidate();
+            engine.reconcile(&[], None, None).unwrap();
+        }
+        let backups = paths.map(|path| {
+            engine
+                .ledger
+                .history
+                .iter()
+                .find(|b| b.path == path)
+                .unwrap()
+                .clone()
+        });
+        (temp, engine, backups)
+    }
+
+    #[test]
+    fn file_restores_during_change_delay_run_in_request_order() {
+        for reverse in [false, true] {
+            let (_temp, engine, mut backups) = two_files();
+            let roots = engine.roots.clone();
+            if reverse {
+                backups.reverse();
+            }
+            with_restores(engine, backups.clone().map(Restore::File), |_, reports| {
+                for (i, backup) in backups.iter().enumerate() {
+                    let report = next_report(reports);
+                    assert!(report.error.is_none(), "{:?}", report.error);
+                    assert_eq!(report.changed, 2 * (i + 1));
+                    assert_eq!(report.history.last().unwrap().path, backup.path);
+                    assert_eq!(
+                        report.catalog[&backup.path].value.as_ref(),
+                        Some(&backup.blob)
+                    );
+                    for root in &roots {
+                        assert_eq!(fs::read(root.join(&backup.path)).unwrap(), b"old");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn failed_restore_is_reported_even_if_the_next_one_succeeds() {
+        let (_temp, engine, mut backups) = two_files();
+        let roots = engine.roots.clone();
+        backups[0].when += 1;
+        with_restores(engine, backups.map(Restore::File), |send, reports| {
+            assert!(next_report(reports).error.is_some());
+            let done = next_report(reports);
+            assert!(done.error.is_some());
+            assert_eq!(done.changed, 2);
+            for root in &roots {
+                assert_eq!(fs::read(root.join("a/SKILL.md")).unwrap(), b"new");
+                assert_eq!(fs::read(root.join("b/SKILL.md")).unwrap(), b"old");
+            }
+            send.send(Command::Scan).unwrap();
+            assert!(next_report(reports).error.is_none());
+        });
+    }
+
+    #[test]
+    fn deletion_approval_or_cancellation_only_applies_to_the_first_restore() {
+        for approve in [false, true] {
+            let (_temp, mut engine, [backup, _]) = two_files();
+            let roots = engine.roots.clone();
+            engine.conflict_mode = ConflictMode::Always;
+            for (root, value) in roots.iter().zip(["short", "long"]) {
+                fs::create_dir(root.join("review")).unwrap();
+                fs::write(root.join("review/SKILL.md"), value).unwrap();
+            }
+            for i in 0..10 {
+                fs::write(roots[1].join(format!("review/{i}")), "keep until approved").unwrap();
+            }
+            engine.scanner.invalidate();
+            engine.reconcile(&[], None, None).unwrap();
+            let event = engine
+                .ledger
+                .history
+                .iter()
+                .find_map(|b| b.skill.clone())
+                .unwrap();
+            let first = Restore::Skill {
+                expected: Arc::new(crate::model::skill_files(
+                    &engine.ledger.catalog,
+                    &event.name,
+                )),
+                event,
+                index: 0,
+            };
+            with_restores(engine, [first, Restore::File(backup)], |send, reports| {
+                let pending = next_report(reports);
+                assert!(pending.pending_restore);
+                let (token, count) = pending.pending_delete.unwrap();
+                assert_eq!(count, 10);
+                assert_eq!(fs::read(roots[0].join("a/SKILL.md")).unwrap(), b"new");
+                let action = if approve {
+                    Command::Approve(token)
+                } else {
+                    Command::CancelRestore
+                };
+                send.send(action).unwrap();
+                if approve {
+                    let approved = next_report(reports);
+                    assert!(approved.error.is_none(), "{:?}", approved.error);
+                    assert!(approved.pending_delete.is_none());
+                }
+                let done = next_report(reports);
+                assert!(done.error.is_none(), "{:?}", done.error);
+                assert!(done.pending_delete.is_none());
+                assert!(!done.pending_restore);
+                assert_eq!(roots[1].join("review/9").exists(), !approve);
+                assert_eq!(done.awaiting_choice, !approve);
+                for root in &roots {
+                    assert_eq!(fs::read(root.join("a/SKILL.md")).unwrap(), b"old");
+                }
+            });
+        }
     }
 }
