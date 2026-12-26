@@ -860,7 +860,7 @@ fn cross_platform_paths_and_unmanaged_files_are_protected() {
     assert_eq!(pc.engine.ledger.catalog.len(), 1);
     assert!(
         storage::install(
-            &pc.engine.roots[0],
+            &storage::LocalPaths::new(&pc.engine.roots[0]),
             &pc.engine.objects,
             MARKER,
             &mut model::Tree::new(),
@@ -871,6 +871,68 @@ fn cross_platform_paths_and_unmanaged_files_are_protected() {
     pc.write(0, "review/Hello/a.txt", "x");
     pc.write(1, "review/hello/b.txt", "y");
     assert!(pc.engine.reconcile(&[], None, None).is_err());
+}
+
+#[test]
+fn decomposed_names_keep_their_spelling_across_updates_and_deletion() {
+    let mut pc = Pc::new();
+    let local = "cafe\u{301}/re\u{301}fs";
+    let remote = "café/réfs";
+    let a = format!("{local}/guide\u{301}.md");
+    let b = format!("{remote}/guidé.md");
+    pc.write(0, "cafe\u{301}/SKILL.md", "skill");
+    pc.write(0, &a, "first");
+    pc.scan();
+    assert_eq!(fs::read(pc.roots[1].join(&b)).unwrap(), b"first");
+    let entries = |dir: &std::path::Path| {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let root = pc.roots[0].clone();
+    let skill = root.join("cafe\u{301}");
+    let dir = root.join(local);
+    let before = [entries(&root), entries(&skill), entries(&dir)];
+    pc.write(1, &b, "second");
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+    pc.scan();
+    assert_eq!(fs::read(root.join(&a)).unwrap(), b"second");
+    assert_eq!([entries(&root), entries(&skill), entries(&dir)], before);
+    pc.write(0, &a, "third");
+    pc.write(1, &format!("{remote}/new.md"), "new");
+    pc.scan();
+    assert_eq!(fs::read(pc.roots[1].join(&b)).unwrap(), b"third");
+    assert_eq!(fs::read(dir.join("new.md")).unwrap(), b"new");
+    assert_eq!(entries(&root), before[0]);
+    assert_eq!(entries(&skill), before[1]);
+    fs::remove_file(pc.roots[1].join(&b)).unwrap();
+    pc.scan();
+    assert!(!root.join(&a).exists());
+    assert_eq!(entries(&dir), [std::ffi::OsStr::new("new.md")]);
+    assert_eq!(pc.scan(), 0);
+}
+
+#[test]
+fn normalized_directory_collision_never_combines_distinct_folders() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "skill");
+    pc.write(0, "review/café/one", "one");
+    let other = "review/cafe\u{301}/two";
+    if pc.roots[0].join("review/cafe\u{301}").exists() {
+        // 正規化を区別しないファイルシステムでは二つ目のフォルダを作れない。
+        return;
+    }
+    pc.write(0, other, "two");
+    assert!(pc.engine.reconcile(&[], None, None).is_err());
+    assert!(!pc.roots[1].join("review").exists());
+    assert_eq!(fs::read(pc.roots[0].join(other)).unwrap(), b"two");
+    assert_eq!(
+        fs::read(pc.roots[0].join("review/café/one")).unwrap(),
+        b"one"
+    );
 }
 
 #[test]
@@ -1214,7 +1276,7 @@ fn replacing_a_directory_checks_every_child_before_removing_any() {
     let root = pc.roots[1].canonicalize().unwrap();
     let apply = |files: &mut model::Tree| {
         storage::install(
-            &root,
+            &storage::LocalPaths::new(&root),
             &pc.engine.objects,
             parent,
             files,
@@ -1278,7 +1340,7 @@ fn duplicate_roots_and_nested_symlinks_are_safe() {
     assert!(pc.engine.reconcile(&[], None, None).is_err());
     assert!(
         storage::install(
-            &pc.engine.roots[1],
+            &storage::LocalPaths::new(&pc.engine.roots[1]),
             &pc.engine.objects,
             "review/out/file",
             &mut model::Tree::new(),

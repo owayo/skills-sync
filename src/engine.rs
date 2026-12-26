@@ -461,7 +461,7 @@ impl Engine {
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());
                 changed += install(
-                    root,
+                    &scan.paths,
                     &self.objects,
                     name,
                     Arc::make_mut(observed),
