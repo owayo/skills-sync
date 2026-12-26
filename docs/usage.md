@@ -56,6 +56,18 @@ During sync, Skills Sync skips the contents of manually excluded skills. If anot
 
 For excluded skills, this computer stops sending, receiving, and copying files between folders. Files and history stay on each computer. Other computers continue syncing with one another.
 
+## Automatic exclusion of invisible characters
+
+**Settings → Automatically exclude skills with invisible characters** is on by default for new installations and upgrades. A locked, built-in rule appears first under **Manage skills → Exclusion rules**. You cannot edit or delete this row.
+
+Skills Sync checks skill names, file paths, `SKILL.md`, and supporting UTF-8 text files. A match in any copy excludes the whole skill on this computer. Existing files stay in place. Incoming files are checked in temporary storage before the skill is copied to your folders.
+
+The rule uses [Unicode 17.0 Default_Ignorable_Code_Point](https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt). It covers zero-width characters, bidirectional controls, tags, and variation selectors. It allows ordinary spaces, tabs, line breaks, and a single UTF-8 byte order mark at the start of a file. Some emoji sequences use these characters intentionally and can trigger the rule.
+
+After reviewing a trusted skill, turn on its switch under **Manage skills → Excluded**. This makes it an [exception to all rules](#sync-a-skill-that-matches-a-rule) on this computer. Removing the exception restores filtering.
+
+Turning off this setting can spread hidden instructions and expose an AI assistant to [prompt injection](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html). Review the warning and select “Turn off” to remove the built-in rule. “Cancel” leaves it enabled. Only use trusted skills even when the filter is on.
+
 ## Exclude skills by keyword
 
 In the Manage skills sidebar, choose “Exclusion rules” → “Add rule”. Enter a keyword and choose where to look for it. The list below the form previews skills that match the rule you’re adding or editing. Review the matches, then select “Add”. The default, “Skill name or SKILL.md”, checks both fields. For example, `draft` excludes a skill named `Draft-review` and a skill named `review` whose `SKILL.md` contains `draft`. You can also choose “Name only” or “SKILL.md only”.

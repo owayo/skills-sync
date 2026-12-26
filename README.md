@@ -38,6 +38,7 @@ Edit `~/.claude/skills/review/SKILL.md` in Claude Code on your Mac and the chang
 | --- | --- |
 | Share skills across profiles | Choose from detected [sync folders](docs/usage.md#choose-sync-folders) or add your own. |
 | Choose what to share | Exclude individual skills on each computer or [filter by keyword](docs/usage.md#exclude-skills-by-keyword) in the name or contents. |
+| Review invisible characters | [Automatic exclusion](docs/usage.md#automatic-exclusion-of-invisible-characters) is on by default. You can allow individual trusted skills. |
 | Clean up old skills | Filter by date, check locations and contents, then [delete several skills together](docs/usage.md#delete-multiple-skills). |
 | Undo an edit | Pick a version to restore from [History](docs/conflicts.md). |
 

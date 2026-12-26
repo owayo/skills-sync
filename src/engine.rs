@@ -1,4 +1,5 @@
 use crate::i18n::msg;
+use crate::model::exclusions::RuleMatch;
 use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
 use std::{
@@ -99,7 +100,12 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     let before = ledger.removed_by_rule.len();
     Arc::make_mut(&mut ledger.removed_by_rule).retain(|key, rule| {
-        excluded.contains_key(key) && !excluded.is_exception(key) && excluded.rules().contains(rule)
+        excluded.contains_key(key)
+            && !excluded.is_exception(key)
+            && match rule {
+                RuleMatch::Invisible => excluded.exclude_invisible,
+                RuleMatch::Keyword(rule) => excluded.rules().contains(rule),
+            }
     });
     let cleared = before != ledger.removed_by_rule.len();
     if excluded.is_empty() && ledger.suspended.is_empty() {
@@ -170,9 +176,12 @@ fn remove_local(
     apply_exclusions(&mut next, &fresh);
     validate(&next.catalog)?;
     for key in &request.local_only {
-        if let Some(&index) = fresh.body_hits.get(key) {
-            Arc::make_mut(&mut next.removed_by_rule)
-                .insert(key.clone(), fresh.rules()[index].clone());
+        if let Some(&hit) = fresh.body_hits.get(key) {
+            let rule = match hit {
+                RuleMatch::Invisible => RuleMatch::Invisible,
+                RuleMatch::Keyword(i) => RuleMatch::Keyword(fresh.rules()[i].clone()),
+            };
+            Arc::make_mut(&mut next.removed_by_rule).insert(key.clone(), rule);
         }
     }
 

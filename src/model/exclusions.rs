@@ -1,3 +1,5 @@
+mod invisible;
+
 use super::skill_key;
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
@@ -84,8 +86,24 @@ impl From<Manual> for Vec<String> {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+// ユーザーのルール番号と組み込みの判定を分け、編集や並べ替えの影響を受けないようにする。
+// 台帳に保存するときは番号の代わりにルール自体を保持する。旧台帳の形式も読める。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleMatch<T = usize> {
+    Invisible,
+    #[serde(untagged)]
+    Keyword(T),
+}
+
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exclusions {
+    #[serde(default = "enabled")]
+    pub exclude_invisible: bool,
     #[serde(default, rename = "excluded_skills")]
     manual: Manual,
     #[serde(
@@ -103,7 +121,19 @@ pub struct Exclusions {
     // スキルごとに最初に一致したルールをローカルのコピーから求め直す。
     // 判定結果を個別除外として保存したり、別の端末に送ったりしない。
     #[serde(skip)]
-    pub body_hits: Arc<BTreeMap<String, usize>>,
+    pub body_hits: Arc<BTreeMap<String, RuleMatch>>,
+}
+
+impl Default for Exclusions {
+    fn default() -> Self {
+        Self {
+            manual: Manual::default(),
+            exceptions: Manual::default(),
+            rules: Vec::new(),
+            body_hits: Arc::default(),
+            exclude_invisible: enabled(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -131,11 +161,15 @@ impl Exclusions {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.manual.is_empty() && self.rules.is_empty()
+        self.manual.is_empty() && self.rule_count() == 0
+    }
+
+    pub fn rule_count(&self) -> usize {
+        self.rules.len() + usize::from(self.exclude_invisible)
     }
 
     pub fn has_body_rules(&self) -> bool {
-        self.rules.iter().any(Rule::uses_body)
+        self.exclude_invisible || self.rules.iter().any(Rule::uses_body)
     }
 
     pub fn matches(&self, path: &str) -> bool {
@@ -160,17 +194,45 @@ impl Exclusions {
     }
 
     // 例外で同期しているスキルでも、一致したルールを表示・編集できるようにする。
-    pub fn rule_for(&self, key: &str) -> Option<usize> {
-        self.name_match(key).or_else(|| {
-            self.body_hits
-                .get(key)
-                .copied()
-                .filter(|&i| i < self.rules.len())
+    pub fn rule_for(&self, key: &str) -> Option<RuleMatch> {
+        let body = self.body_hits.get(key).copied();
+        if self.exclude_invisible && (invisible::in_name(key) || body == Some(RuleMatch::Invisible))
+        {
+            return Some(RuleMatch::Invisible);
+        }
+        self.name_match(key).map(RuleMatch::Keyword).or(match body {
+            Some(RuleMatch::Keyword(i)) if i < self.rules.len() => body,
+            _ => None,
         })
     }
 
     pub fn name_match(&self, key: &str) -> Option<usize> {
         self.rules.iter().position(|rule| rule.matches_name(key))
+    }
+
+    pub fn file_match(
+        &self,
+        path: &str,
+        mut input: impl Read + std::io::Seek,
+    ) -> Result<Option<RuleMatch>> {
+        let marker = crate::storage::marker_name(path).is_some();
+        if self.exclude_invisible {
+            if invisible::in_name(path)
+                || invisible::in_file((&mut input).take(crate::storage::MAX_SIZE + 1), marker)?
+            {
+                return Ok(Some(RuleMatch::Invisible));
+            }
+            if !marker || !self.rules.iter().any(Rule::uses_body) {
+                return Ok(None);
+            }
+            input.rewind()?;
+        }
+        if !marker {
+            return Ok(None);
+        }
+        Ok(self
+            .body_match(input.take(crate::storage::MAX_SIZE + 1))?
+            .map(RuleMatch::Keyword))
     }
 
     pub fn body_match(&self, mut input: impl Read) -> Result<Option<usize>> {

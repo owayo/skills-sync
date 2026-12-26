@@ -1,6 +1,10 @@
 use super::{search::Search, *};
 use crate::{
-    model::{Exclusions, exclusions::Target, skill_key},
+    model::{
+        Exclusions,
+        exclusions::{RuleMatch, Target},
+        skill_key,
+    },
     storage::management::{Removal, Skill, inventory},
     storage::{BodyCache, discover_skills},
 };
@@ -333,7 +337,7 @@ impl Manager {
 }
 
 impl Dashboard {
-    fn save_exclusions(&mut self, excluded_skills: Exclusions) -> Result<()> {
+    pub(super) fn save_exclusions(&mut self, excluded_skills: Exclusions) -> Result<()> {
         let next = Settings {
             excluded_skills,
             ..self.settings.clone()
@@ -754,7 +758,15 @@ impl Manager {
             .border_color(rgb(LINE))
             .when(!review && selected, |d| d.bg(rgb(0xeaf9f4)))
             .child(header);
-        if let Some(index) = matched {
+        if matched == Some(RuleMatch::Invisible) {
+            item = item.child(
+                row()
+                    .ml_8()
+                    .gap_2()
+                    .child(icon("lock", 14., MUTED))
+                    .child(label(t!("rules.invisible_match"), 12., INK).truncate()),
+            );
+        } else if let Some(RuleMatch::Keyword(index)) = matched {
             let rule = &rules.rules()[index];
             let reason = if rule.matches_name(&skill.key) {
                 t!("rules.matched_name", keyword = &rule.keyword)
@@ -1109,7 +1121,7 @@ impl Manager {
                 None,
                 t!("rules.title"),
                 "rules",
-                app.settings.excluded_skills.rules().len(),
+                app.settings.excluded_skills.rule_count(),
             ),
         ]
         .into_iter()
@@ -1350,7 +1362,7 @@ impl Manager {
             t!("skills.unknown_hint")
         } else if rows.scope == Scope::Exceptions {
             t!("skills.exceptions_hint")
-        } else if !rules.rules().is_empty() && rows.scope != Scope::Selected {
+        } else if rules.rule_count() > 0 && rows.scope != Scope::Selected {
             t!("skills.rule_hint")
         } else if rows.order != Order::Name || rows.inactive_months > 0 {
             t!("skills.latest_hint")
@@ -1699,7 +1711,7 @@ fn keyword_rules_filter_selections() {
     let rules = &mut settings.excluded_skills;
     rules.save_rule(None, Target::Name, "draft").unwrap();
     rules.save_rule(None, Target::Body, "private").unwrap();
-    rules.body_hits = std::sync::Arc::new([("review".to_owned(), 1)].into());
+    rules.body_hits = std::sync::Arc::new([("review".to_owned(), RuleMatch::Keyword(1))].into());
     let mut rows = Rows::default();
     let names = ["build", "home", "my-draft", "review"].map(str::to_string);
     include_known(Arc::make_mut(&mut rows.skills), names.iter());

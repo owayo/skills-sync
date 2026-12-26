@@ -227,10 +227,7 @@ impl RulePane {
                                 .child(cancel(cx))
                                 .child(clickable(
                                     "confirm-remove-rule",
-                                    button_body(t!("rules.remove"), "trash", true)
-                                        .bg(rgb(RED))
-                                        .border_color(rgb(RED))
-                                        .hover(|s| s.bg(rgb(0x912b21))),
+                                    warning_button(t!("rules.remove"), "trash"),
                                     Action::Manage(Edit::RemoveRule),
                                     cx,
                                 )),
@@ -239,7 +236,7 @@ impl RulePane {
             }
             Self::List => {
                 let panel = panel.child(label(t!("rules.intro"), 14., MUTED));
-                if excluded.rules().is_empty() {
+                if excluded.rule_count() == 0 {
                     panel.child(
                         card()
                             .gap_2()
@@ -291,6 +288,26 @@ impl RulePane {
                 .child(bold(t!("rules.target"), 13., MUTED).w(px(186.)))
                 .child(div().w(px(154.))),
         );
+        if excluded.exclude_invisible {
+            saved = saved.child(
+                row()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(bold(t!("rules.invisible"), 15., INK).flex_1())
+                    .child(label(t!("rules.all_files"), 13., INK).w(px(186.)))
+                    .child(
+                        row()
+                            .w(px(154.))
+                            .justify_end()
+                            .gap_2()
+                            .child(icon("lock", 15., MUTED))
+                            .child(bold(t!("rules.built_in"), 13., MUTED)),
+                    ),
+            );
+        }
         for (index, rule) in excluded.rules().iter().enumerate().rev() {
             let edit = clickable(
                 ("edit-rule", index),

@@ -1,4 +1,5 @@
 use crate::i18n::msg;
+use crate::model::exclusions::RuleMatch;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -185,6 +186,11 @@ pub fn discover_skills(root: &Path) -> Result<Vec<String>> {
 }
 
 fn skill_directories(root: &Path) -> Result<Vec<PathBuf>> {
+    directories(root, &[])
+}
+
+// SKILL.md が消えている間も同期が追跡するファイルだけは検査する。
+fn directories(root: &Path, previous: &[&Tree]) -> Result<Vec<PathBuf>> {
     check_root(root)?;
     if !root.try_exists()? {
         return Ok(Vec::new());
@@ -201,7 +207,14 @@ fn skill_directories(root: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         let path = entry.path();
-        if metadata(&path)?.is_some_and(|m| m.is_dir() && !linked(&m)) && has_marker(&path)? {
+        if metadata(&path)?.is_some_and(|m| m.is_dir() && !linked(&m))
+            && (has_marker(&path)?
+                || previous.iter().any(|tree| {
+                    tree.range(skill_range(&name.nfc().collect::<String>()))
+                        .next()
+                        .is_some()
+                }))
+        {
             names.push(path);
         }
     }
@@ -213,11 +226,80 @@ pub fn marker_name(path: &str) -> Option<&str> {
     (file == "SKILL.md").then_some(skill)
 }
 
-// 同じルールで再スキャンするときのため、本文を残さずメタデータと一致したルール番号だけを保持する。
+type FileChecks = BTreeMap<PathBuf, (SystemTime, u64, Option<RuleMatch>)>;
+
+// 本文は残さず、同じルールで再走査するときだけファイルごとの判定を再利用する。
 #[derive(Default)]
-pub struct BodyCache(BTreeMap<PathBuf, (SystemTime, u64, Option<usize>)>);
+pub struct BodyCache(FileChecks);
 
 impl BodyCache {
+    fn check_skill(
+        &self,
+        dir: &Path,
+        rules: &Exclusions,
+        previous: &[&Tree],
+        next: &mut FileChecks,
+        local_files: &mut BTreeSet<String>,
+    ) -> Result<Option<RuleMatch>> {
+        let name: String = dir.file_name().unwrap().to_string_lossy().nfc().collect();
+        let tracked_only = !has_marker(dir)?;
+        let mut pending = vec![(dir.to_owned(), name)];
+        let mut matched = None;
+        while let Some((folder, prefix)) = pending.pop() {
+            for entry in fs::read_dir(folder)? {
+                let entry = entry?;
+                let name: String = entry.file_name().to_string_lossy().nfc().collect();
+                if ignored(&name, false) {
+                    continue;
+                }
+                let relative = format!("{prefix}/{name}");
+                if !rules.exclude_invisible && marker_name(&relative).is_none() {
+                    continue;
+                }
+                let path = entry.path();
+                let meta = path.symlink_metadata()?;
+                if linked(&meta) {
+                    continue;
+                }
+                if tracked_only
+                    && !previous.iter().any(|tree| {
+                        if meta.is_dir() {
+                            tree.range(skill_range(&relative)).next().is_some()
+                        } else {
+                            tree.contains_key(&relative)
+                        }
+                    })
+                {
+                    continue;
+                }
+                if meta.is_dir() {
+                    pending.push((path, relative));
+                    continue;
+                }
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified()?;
+                let hit = match self.0.get(&path) {
+                    Some((time, len, hit)) if *time == modified && *len == meta.len() => *hit,
+                    _ => {
+                        ensure!(meta.len() <= MAX_SIZE, msg("error.file_limit"));
+                        rules
+                            .file_match(&relative, File::open(&path)?)
+                            .with_context(|| msg("error.check_root").with(path.display()))?
+                    }
+                };
+                local_files.insert(relative);
+                next.insert(path, (modified, meta.len(), hit));
+                if hit == Some(RuleMatch::Invisible) {
+                    return Ok(hit);
+                }
+                matched = matched.or(hit);
+            }
+        }
+        Ok(matched)
+    }
+
     pub fn resolve_rules(
         &mut self,
         roots: &[PathBuf],
@@ -230,38 +312,33 @@ impl BodyCache {
         }
         let mut hits = BTreeMap::new();
         let mut local_skills = BTreeSet::new();
+        let mut local_files = BTreeSet::new();
         let mut next = BTreeMap::new();
         for root in roots {
-            for dir in skill_directories(root)? {
+            let previous: Vec<&Tree> = prior
+                .into_iter()
+                .flat_map(|(ledger, _)| {
+                    [
+                        ledger.observed.get(root),
+                        ledger.suspended_observed.get(root),
+                    ]
+                })
+                .flatten()
+                .map(AsRef::as_ref)
+                .collect();
+            for dir in directories(root, &previous)? {
                 let key = skill_key(&dir.file_name().unwrap().to_string_lossy());
-                // 台帳を使う同期時は、個別に除外した本文を開かない。
-                // 管理画面では除外を解除する前に、一致するルールも確認できるようにする。
-                if hits.contains_key(&key)
+                if hits.get(&key) == Some(&RuleMatch::Invisible)
                     || (prior.is_some() && excluded.manually_excludes(&key))
                     || excluded.name_match(&key).is_some()
                 {
                     continue;
                 }
                 local_skills.insert(key.clone());
-                let path = dir.join("SKILL.md");
-                let meta = path.symlink_metadata()?;
-                ensure!(
-                    !linked(&meta) && meta.is_file(),
-                    msg("error.saving").with(path.display())
-                );
-                let modified = meta.modified()?;
-                let hit = match self.0.get(&path) {
-                    Some((time, len, hit)) if *time == modified && *len == meta.len() => *hit,
-                    _ => {
-                        ensure!(meta.len() <= MAX_SIZE, msg("error.file_limit"));
-                        excluded
-                            .body_match(File::open(&path)?.take(MAX_SIZE + 1))
-                            .with_context(|| msg("error.check_root").with(path.display()))?
-                    }
-                };
-                next.insert(path, (modified, meta.len(), hit));
-                if let Some(index) = hit {
-                    hits.insert(key, index);
+                if let Some(hit) =
+                    self.check_skill(&dir, excluded, &previous, &mut next, &mut local_files)?
+                {
+                    hits.insert(key, hit);
                 }
             }
         }
@@ -270,26 +347,40 @@ impl BodyCache {
             // ローカル削除で本文を退避した場合、台帳の旧版は削除時の本文と異なる。
             // 実体が戻ったら再びその本文で判定する。ルール番号は並べ替えで変わり得る。
             for (key, rule) in ledger.removed_by_rule.iter() {
-                if !local_skills.contains(key)
-                    && !excluded.is_exception(key)
-                    && let Some(index) = excluded.rules().iter().position(|r| r == rule)
-                {
-                    hits.insert(key.clone(), index);
+                if local_skills.contains(key) || excluded.is_exception(key) {
+                    continue;
+                }
+                let hit = match rule {
+                    RuleMatch::Invisible => {
+                        excluded.exclude_invisible.then_some(RuleMatch::Invisible)
+                    }
+                    RuleMatch::Keyword(rule) => excluded
+                        .rules()
+                        .iter()
+                        .position(|r| r == rule)
+                        .map(RuleMatch::Keyword),
+                };
+                if let Some(hit) = hit {
+                    hits.insert(key.clone(), hit);
                 }
             }
             for (path, version) in ledger.catalog.iter().chain(ledger.suspended.iter()) {
-                let (Some(name), Some(blob)) = (marker_name(path), &version.value) else {
+                let (Some((name, _)), Some(blob)) = (path.split_once('/'), &version.value) else {
                     continue;
                 };
                 let key = skill_key(name);
-                if local_skills.contains(&key)
+                // SKILL.md だけが手元にあり、補助ファイルを台帳から戻す場合も検査する。
+                if (!excluded.exclude_invisible && marker_name(path).is_none())
+                    || local_files.contains(path)
                     || hits.contains_key(&key)
                     || excluded.contains_key(&key)
                 {
                     continue;
                 }
                 ensure!(valid_hash(&blob.hash), msg("error.invalid_file"));
-                if let Some(index) = excluded.body_match(File::open(objects.join(&blob.hash))?)? {
+                if let Some(index) =
+                    excluded.file_match(path, File::open(objects.join(&blob.hash))?)?
+                {
                     hits.insert(key, index);
                 }
             }
@@ -535,8 +626,10 @@ impl Scanner {
                     meta.is_file() && meta.len() <= MAX_SIZE,
                     msg("error.unsupported_file").with(relative)
                 );
-                if let Some(name) = marker_name(&relative)
-                    && self.excluded.checks_body(name)
+                if (self.excluded.exclude_invisible || marker_name(&relative).is_some())
+                    && self
+                        .excluded
+                        .checks_body(relative.split('/').next().unwrap())
                 {
                     // ルール判定後に追加・変更された本文は配信せず、次のスキャンで再判定する。
                     let modified = meta.modified()?;

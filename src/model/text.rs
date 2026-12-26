@@ -170,9 +170,12 @@ pub(super) fn combine(
     if merged.len() as u64 > MAX_BYTES || merged.lines().count() > MAX_LINES {
         return Ok(None);
     }
-    if let Some(name) = marker
+    if let Some((name, _)) = path.split_once('/')
+        && (marker.is_some() || excluded.exclude_invisible)
         && excluded.checks_body(name)
-        && excluded.body_match(merged.as_bytes())?.is_some()
+        && excluded
+            .file_match(path, std::io::Cursor::new(merged.as_bytes()))?
+            .is_some()
     {
         return Ok(None);
     }

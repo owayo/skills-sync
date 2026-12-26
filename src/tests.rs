@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::Engine;
+use crate::model::exclusions::RuleMatch;
 use crate::model::{ConflictMode, ReviewReason};
 use crate::wire::{Snapshot, Update};
 use std::{
@@ -2635,7 +2636,7 @@ fn keyword_settings_round_trip() {
     assert!(excluded.save_rule(None, Target::Name, "DRAFT").is_err());
     excluded.save_rule(None, Target::Body, "draft").unwrap();
     excluded.save_rule(None, Target::Body, "café日本").unwrap();
-    excluded.body_hits = Arc::new([("other".to_string(), 1)].into());
+    excluded.body_hits = Arc::new([("other".to_string(), RuleMatch::Keyword(1))].into());
     let saved = serde_json::to_value(&settings).unwrap();
     assert_eq!(
         saved["excluded_skills"],
@@ -2697,7 +2698,7 @@ fn rule_exceptions_are_exact_local_and_reversible() {
     assert!(!rules.matches("DRAFT-CAFE\u{301}/helper"));
     assert!(rules.matches("Draft-Café-extra/SKILL.md"));
     assert!(rules.matches("local/SKILL.md"));
-    assert_eq!(rules.rule_for("draft-café"), Some(0));
+    assert_eq!(rules.rule_for("draft-café"), Some(RuleMatch::Keyword(0)));
     let saved = serde_json::to_value(&rules).unwrap();
     assert_eq!(saved["rule_exceptions"], serde_json::json!(["Draft-Café"]));
     let mut loaded: model::Exclusions = serde_json::from_value(saved).unwrap();
@@ -2938,7 +2939,7 @@ fn management_can_preview_body_rules_for_manually_excluded_skills() {
     storage::BodyCache::default()
         .resolve_rules(&pc.roots, &mut rules, None)
         .unwrap();
-    assert_eq!(rules.rule_for("review"), Some(1));
+    assert_eq!(rules.rule_for("review"), Some(RuleMatch::Keyword(1)));
 }
 
 #[test]
@@ -3096,9 +3097,9 @@ fn keyword_either_settings() {
     .unwrap();
     assert!(!rules.matches("older/data"));
     assert_eq!(rules.body_match(b"Draft".as_slice()).unwrap(), None);
-    rules.body_hits = Arc::new([("review".to_owned(), 1)].into());
+    rules.body_hits = Arc::new([("review".to_owned(), RuleMatch::Keyword(1))].into());
     assert!(rules.save_rule(Some(1), Target::Name, " DRAFT ").is_err());
-    assert_eq!(rules.rule_for("review"), Some(1));
+    assert_eq!(rules.rule_for("review"), Some(RuleMatch::Keyword(1)));
     rules.save_rule(Some(1), Target::Either, "café").unwrap();
     assert_eq!(rules.rule_for("review"), None);
     assert_eq!(rules.rules().len(), 2);
@@ -3110,13 +3111,18 @@ fn keyword_either_settings() {
     let saved = serde_json::to_value(&rules).unwrap();
     assert_eq!(saved["exclusion_rules"][1]["target"], "either");
     let mut rules: model::Exclusions = serde_json::from_value(saved).unwrap();
-    assert_eq!(rules.rule_for(&model::skill_key("my-CAFE\u{301}")), Some(1));
+    assert_eq!(
+        rules.rule_for(&model::skill_key("my-CAFE\u{301}")),
+        Some(RuleMatch::Keyword(1))
+    );
     assert_eq!(
         rules.body_match("My CAFÉ guide".as_bytes()).unwrap(),
         Some(1)
     );
     assert!(!rules.matches("other/café"));
     rules.save_rule(Some(1), Target::Name, "café").unwrap();
+    assert!(rules.has_body_rules());
+    rules.exclude_invisible = false;
     assert!(!rules.has_body_rules());
     assert!(rules.matches("local/data") && rules.matches("my-draft/SKILL.md"));
 }
@@ -3144,7 +3150,10 @@ fn keyword_either_transfers() {
     }
     assert_eq!(a.engine.ledger.catalog.len(), 2);
     assert_eq!(a.engine.scanner.excluded.body_hits.len(), 1);
-    assert_eq!(a.engine.scanner.excluded.body_hits["left-body"], 0);
+    assert_eq!(
+        a.engine.scanner.excluded.body_hits["left-body"],
+        RuleMatch::Keyword(0)
+    );
     // 名前で除外できるスキルは本文も要求しない。
     let marker = b.engine.ledger.catalog["right-PRIVATE-name/SKILL.md"]
         .value
@@ -3838,4 +3847,224 @@ fn sync_guard_initial_import_cannot_silently_restore_a_deleted_skill() {
         .unwrap();
     sync(&mut a, &mut b);
     assert!(b.roots.iter().all(|root| !root.join(MARKER).exists()));
+}
+
+#[test]
+fn automatic_exclusion_covers_names_markers_and_helpers_before_copying() {
+    for (name, path, content) in [
+        ("rev\u{200b}iew", "SKILL.md", "ok"),
+        ("review", "SKILL.md", "text\u{202e}"),
+        ("review", "notes/guide.md", "text\u{e0061}"),
+        ("review", "notes/ex\u{2060}ample", "ok"),
+    ] {
+        let mut pc = Pc::new();
+        let marker = format!("{name}/SKILL.md");
+        pc.write(0, &marker, "ok");
+        let file = format!("{name}/{path}");
+        pc.write(0, &file, content);
+        pc.scan();
+        assert!(!pc.roots[1].join(name).exists(), "{file:?}");
+        assert!(pc.snapshot().catalog.is_empty());
+        assert!(pc.roots[0].join(&marker).exists());
+        let mut rules = pc.engine.scanner.excluded.clone();
+        rules.allow_exception(name);
+        pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, rules.clone()).unwrap();
+        pc.scan();
+        pc.check(&file, content.as_bytes());
+        rules.remove_exception(&model::skill_key(name));
+        pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, rules).unwrap();
+        pc.scan();
+        assert!(pc.snapshot().catalog.is_empty());
+        pc.check(&file, content.as_bytes());
+    }
+}
+
+#[test]
+fn invisible_rule_defaults_on_and_is_separate_from_editable_keywords() {
+    use model::exclusions::Target;
+    let fresh = runtime::Settings::default();
+    assert!(fresh.excluded_skills.exclude_invisible);
+    let mut settings: runtime::Settings = serde_json::from_str(
+        r#"{"enabled":false,"key":"","exclusion_rules":[{"target":"body","keyword":"draft"}]}"#,
+    )
+    .unwrap();
+    let rules = &mut settings.excluded_skills;
+    assert!(rules.exclude_invisible);
+    assert_eq!(rules.rule_count(), 2);
+    assert_eq!(rules.rules().len(), 1);
+    assert_eq!(rules.rule_for("re\u{200b}view"), Some(RuleMatch::Invisible));
+    rules.save_rule(Some(0), Target::Name, "private").unwrap();
+    rules.exclude_invisible = false;
+    let saved = serde_json::to_value(&settings).unwrap();
+    assert_eq!(saved["exclusion_rules"].as_array().unwrap().len(), 1);
+    let mut reopened: runtime::Settings = serde_json::from_value(saved).unwrap();
+    let rules = &mut reopened.excluded_skills;
+    assert!(!rules.exclude_invisible);
+    assert_eq!(rules.rule_count(), 1);
+    assert!(rules.matches("private/SKILL.md"));
+    assert!(!rules.matches("re\u{200b}view/SKILL.md"));
+    rules.exclude_invisible = true;
+    rules.remove_rule(0);
+    assert!(rules.rules().is_empty());
+    assert_eq!(rules.rule_count(), 1);
+    assert!(rules.matches("re\u{200b}view/SKILL.md"));
+}
+
+#[test]
+fn invisible_rule_checks_unicode_across_reads_but_skips_plain_text_and_binary_assets() {
+    use std::io::Cursor;
+    let rules = model::Exclusions::default();
+    for c in [
+        '\u{ad}',
+        '\u{200b}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{feff}',
+        '\u{fe0f}',
+        '\u{e0061}',
+        '\u{e01ef}',
+    ] {
+        for cut in 1..c.len_utf8() {
+            let text = format!("{}{}end", " ".repeat(32768 - cut), c);
+            assert_eq!(
+                rules.file_match(MARKER, Cursor::new(text)).unwrap(),
+                Some(RuleMatch::Invisible)
+            );
+        }
+    }
+    for text in [
+        "\u{feff}# review",
+        "日本語\tか\u{3099}\r\nEnglish \n",
+        "test\\u200b",
+    ] {
+        assert_eq!(rules.file_match(MARKER, Cursor::new(text)).unwrap(), None);
+    }
+    for bytes in [b"\xff\xe2\x80\x8b", b"\xe2\x80\x8b\0"] {
+        assert_eq!(
+            rules
+                .file_match("review/icon.png", Cursor::new(bytes))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            rules.file_match(MARKER, Cursor::new(bytes)).unwrap(),
+            Some(RuleMatch::Invisible)
+        );
+    }
+}
+
+#[test]
+fn invisible_helper_filters_the_whole_incoming_skill_in_both_transfer_modes() {
+    for legacy in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        b.engine.scanner.excluded.exclude_invisible = false;
+        b.write(0, MARKER, "ordinary marker");
+        b.write(0, "review/docs/guide.txt", "notes\u{e0021}");
+        b.write(0, "example/SKILL.md", "hidden\u{200b}");
+        b.write(0, "plain/SKILL.md", "keep");
+        b.scan();
+        let mut sender = b.snapshot();
+        if legacy {
+            sender.hello.marker_first = None;
+        }
+        let (left, right) = pair_snapshots(&a, &b, &a.snapshot(), Arc::new(sender), true);
+        right.unwrap();
+        a.engine
+            .reconcile(left.unwrap().remote.as_slice(), None, None)
+            .unwrap();
+        a.check("plain/SKILL.md", b"keep");
+        assert_eq!(fs::read_dir(&a.engine.objects).unwrap().count(), 1);
+        assert!(
+            a.roots
+                .iter()
+                .all(|r| !r.join("review").exists() && !r.join("example").exists())
+        );
+        let mut rules = a.engine.scanner.excluded.clone();
+        rules.allow_exception("review");
+        a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules).unwrap();
+        sync(&mut a, &mut b);
+        a.check("review/docs/guide.txt", "notes\u{e0021}".as_bytes());
+        assert!(a.roots.iter().all(|r| !r.join("example").exists()));
+    }
+}
+
+#[test]
+fn incomplete_local_copy_cannot_restore_an_invisible_helper_from_the_ledger() {
+    let mut pc = Pc::new();
+    pc.engine.scanner.excluded.exclude_invisible = false;
+    pc.write(0, MARKER, "ordinary marker");
+    pc.write(0, "review/guide.txt", "hidden\u{200b}");
+    pc.scan();
+    let root = pc.dir.path().join("fresh");
+    fs::create_dir_all(root.join("review")).unwrap();
+    fs::write(root.join(MARKER), "ordinary marker").unwrap();
+    pc.engine = Engine::open(&pc.engine.data, std::slice::from_ref(&root)).unwrap();
+    pc.scan();
+    assert!(!root.join("review/guide.txt").exists());
+    assert!(pc.snapshot().catalog.is_empty());
+}
+
+#[test]
+fn auto_excluded_copy_stays_local_through_pause_removal_and_restart() {
+    let (mut a, mut b) = (Pc::new(), Pc::new());
+    a.write(0, MARKER, "original");
+    a.write(0, "review/guide", "plain");
+    a.scan();
+    sync(&mut a, &mut b);
+    a.write(1, "review/guide", "plain\u{2066}");
+    a.scan();
+    assert!(a.engine.ledger.catalog.is_empty());
+    assert_eq!(fs::read(a.roots[0].join("review/guide")).unwrap(), b"plain");
+    let request = removal(&a, &["review"]);
+    assert!(request.local_only.contains("review"));
+    engine::remove_paused(&a.engine.data, &a.engine.scanner.excluded, &request).unwrap();
+    a.engine = Engine::open(&a.engine.data, &a.roots).unwrap();
+    a.scan();
+    sync(&mut a, &mut b);
+    assert!(a.roots.iter().all(|r| !r.join("review").exists()));
+    b.check(MARKER, b"original");
+    b.check("review/guide", b"plain");
+
+    let mut rules = a.engine.scanner.excluded.clone();
+    rules.exclude_invisible = false;
+    a.engine = Engine::open_filtered(&a.engine.data, &a.roots, rules).unwrap();
+    a.scan();
+    a.check("review/guide", b"plain");
+}
+
+#[test]
+fn restore_checks_hidden_characters_in_the_saved_version_before_writing() {
+    let mut pc = Pc::new();
+    pc.engine.scanner.excluded.exclude_invisible = false;
+    pc.write(0, MARKER, "original");
+    pc.write(0, "review/help", "old\u{200b}");
+    pc.scan();
+    pc.write(0, "review/help", "plain");
+    pc.scan();
+    let backup = pc.engine.ledger.history.last().unwrap().clone();
+    pc.engine = Engine::open(&pc.engine.data, &pc.roots).unwrap();
+    assert!(pc.engine.reconcile(&[], Some(&backup), None).is_err());
+    pc.check("review/help", b"plain");
+    let mut rules = pc.engine.scanner.excluded.clone();
+    rules.allow_exception("review");
+    pc.engine = Engine::open_filtered(&pc.engine.data, &pc.roots, rules).unwrap();
+    pc.engine.reconcile(&[], Some(&backup), None).unwrap();
+    pc.check("review/help", "old\u{200b}".as_bytes());
+}
+
+#[test]
+fn removing_the_marker_does_not_send_an_invisible_edit_from_a_tracked_helper() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "original");
+    pc.write(0, "review/help", "one");
+    pc.scan();
+    fs::remove_file(pc.roots[0].join(MARKER)).unwrap();
+    pc.write(0, "review/help", "two\u{200b}");
+    pc.scan();
+    assert!(pc.engine.ledger.catalog.is_empty());
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"original");
+    assert_eq!(fs::read(pc.roots[1].join("review/help")).unwrap(), b"one");
 }
