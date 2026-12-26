@@ -247,6 +247,94 @@ fn independent_local_edits_merge_in_either_folder_order() {
 }
 
 #[test]
+fn mixed_line_endings_merge_in_either_connection_direction() {
+    let base = "---\nname: old\n---\nfirst\nmiddle\nlast\n";
+    for reverse in [false, true] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        a.write(0, MARKER, base);
+        a.scan();
+        sync(&mut a, &mut b);
+        let hash = blake3::hash(base.as_bytes()).to_hex().to_string();
+        let crlf = base.replace('\n', "\r\n");
+        b.write(1, MARKER, &crlf);
+        assert_eq!(b.scan(), 0);
+        assert!(b.engine.ledger.history.is_empty());
+
+        a.write(0, MARKER, base.replace("old", "new"));
+        b.write(1, MARKER, crlf.replace("last", "LAST"));
+        for pc in [&mut a, &mut b] {
+            pc.scan();
+            assert_eq!(pc.engine.ledger.catalog[MARKER].base.as_ref(), Some(&hash));
+        }
+        if reverse {
+            sync(&mut b, &mut a);
+        } else {
+            sync(&mut a, &mut b);
+        }
+        for pc in [&mut a, &mut b] {
+            assert_eq!(pc.engine.ledger.pending().count(), 0);
+            pc.check(MARKER, b"---\nname: new\n---\nfirst\nmiddle\nLAST\n");
+            assert_eq!(pc.scan(), 0);
+        }
+        assert_eq!(a.engine.ledger.catalog, b.engine.ledger.catalog);
+        sync(&mut a, &mut b);
+        assert!(pair(&a, &b, true).0.unwrap().remote.is_none());
+    }
+}
+
+#[test]
+fn mixed_line_endings_preserve_local_edits_and_final_newline() {
+    for mode in [ConflictMode::Safe, ConflictMode::Automatic] {
+        for reverse in [false, true] {
+            let mut pc = Pc::new();
+            pc.engine.conflict_mode = mode;
+            pc.write(0, MARKER, "first\n\nlast\n");
+            pc.scan();
+            pc.write(usize::from(reverse), MARKER, "FIRST\n\nlast\n");
+            pc.write(usize::from(!reverse), MARKER, "first\r\n\r\nLAST");
+            pc.scan();
+            assert_eq!(pc.engine.ledger.pending().count(), 0);
+            pc.check(MARKER, b"FIRST\n\nLAST");
+            assert_eq!(pc.scan(), 0);
+        }
+    }
+}
+
+#[test]
+fn mixed_line_endings_do_not_bypass_conflicts() {
+    let base = "---\nname: old\nkey: value\nversion: 1\n---\ntext\n";
+    for (left, right) in [
+        (base.replace("text", "left"), base.replace("text", "right")),
+        (base.replace("old", "new"), base.replace('1', "2")),
+    ] {
+        let mut pc = Pc::new();
+        pc.write(0, MARKER, base);
+        pc.scan();
+        let right = right.replace('\n', "\r\n");
+        pc.write(0, MARKER, &left);
+        pc.write(1, MARKER, &right);
+        pc.scan();
+        assert_eq!(pc.engine.ledger.pending().count(), 1);
+        for (root, text) in pc.roots.iter().zip([left, right]) {
+            assert_eq!(fs::read_to_string(root.join(MARKER)).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn crlf_merge_checks_the_final_byte_count() {
+    let mut pc = Pc::new();
+    // 各編集版は上限ちょうどで、統合結果を CRLF に戻すと 1 バイト超過する。
+    let base = format!("a\r\n{}\r\nc\r\n", "x".repeat(256 * 1024 - 9));
+    pc.write(0, MARKER, &base);
+    pc.scan();
+    pc.write(0, MARKER, base.replace('a', "aa"));
+    pc.write(1, MARKER, base.replace('c', "cc"));
+    pc.scan();
+    assert_eq!(pc.engine.ledger.pending().count(), 1);
+}
+
+#[test]
 fn a_single_writer_cannot_reuse_a_revision_or_supply_a_path_as_a_base() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "original");
