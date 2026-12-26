@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-/// One shared counter for local writes and concurrent peer transfers.
+/// ローカルの書き込みと並行する端末間転送で共有するカウンター。
 #[derive(Default)]
 pub struct Activity {
     running: AtomicUsize,
@@ -19,7 +19,7 @@ impl Activity {
         Operation(self.clone())
     }
 
-    // Keep transfers shorter than one UI tick visible, even after the guard drops.
+    // 画面更新の間に完了した短い転送も、処理終了後に一度表示する。
     pub fn take_active(&self) -> bool {
         self.started.swap(false, Ordering::Acquire) || self.running.load(Ordering::Relaxed) != 0
     }

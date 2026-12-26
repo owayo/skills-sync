@@ -24,7 +24,7 @@ impl Location {
     pub const PREVIEW_LIMIT: usize = 256 * 1024;
 
     pub fn open_skill_file(&self) -> Result<fs::File> {
-        // The inventory can outlive a sync, a removed copy, or a retargeted root.
+        // 一覧取得後の同期、コピーの削除、同期先の変更を考慮して開く直前に再確認する。
         safe_directory(&self.path)?;
         ensure!(
             self.display.canonicalize()? == self.path && has_marker(&self.path)?,
@@ -61,8 +61,8 @@ pub struct Skill {
     pub locations: Vec<Location>,
 }
 
-// Keep a short metadata fingerprint per copy, not a second index of all files.
-// Directory timestamps help detect added/removed entries but are not edit times.
+// ファイル一覧を二重に持たず、コピーごとにメタデータのハッシュを保持する。
+// ディレクトリの更新時刻は項目の増減の検出だけに使い、最終編集時刻には含めない。
 fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
     let mut stamp = blake3::Hasher::new();
     let mut modified = None;
@@ -152,8 +152,8 @@ impl Removal {
         self.selected.iter().map(|s| s.key.clone()).collect()
     }
 
-    // Only use freshly discovered paths, never arbitrary paths from the view.
-    // Validate the *whole* batch before changing anything.
+    // 画面から受け取ったパスは使わず、再取得したパスだけを移動する。
+    // 移動を始める前に選択した全件を検証する。
     pub fn move_to_trash(&self) -> Result<()> {
         ensure!(!self.selected.is_empty(), msg("error.select_skill"));
         let current = inventory(&self.roots, Some(&self.keys()))?;

@@ -2,8 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
-// Exchange the entire signed bundle, including the executable mapped by a
-// running instance. A concurrent first install must not overwrite another app.
+// 実行中のプロセスが参照するバイナリを含め、署名済みのアプリ全体を入れ替える。
+// 初回インストールが同時に走っても、先に配置されたアプリを上書きしない。
 int main(int argc, char **argv) {
     if (argc != 4) {
         return 2;

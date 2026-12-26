@@ -90,8 +90,8 @@ fn last_modified(skill: &Skill) -> Option<SystemTime> {
         .max()
 }
 
-// A saved rule can outlive the local copy. Keep it editable without inventing
-// a path that could be opened or passed to the removal worker.
+// ローカルのコピーが消えた後も保存済みのルールは編集できるようにする。
+// 開く操作や削除処理に渡すパスは実在するコピーだけに持たせる。
 fn include_known<'a>(skills: &mut Vec<Skill>, names: impl Iterator<Item = &'a String>) {
     let local = skills.len();
     for name in names {
@@ -132,7 +132,7 @@ impl Rows {
                     && (self.review == Some(Review::Delete)
                         || settings.excluded_skills.contains_key(&skill.key))
             } else if hide_excluded && settings.excluded_skills.contains_key(&skill.key) {
-                // Hidden exclusions must not carry over into a later bulk action.
+                // 非表示になった除外項目を後の一括操作に含めない。
                 self.selected.remove(&i);
                 false
             } else {
@@ -152,7 +152,7 @@ impl Rows {
                 self.visible.push(i);
             }
         }
-        // Sort only the indices. Inventory is in name order, which breaks ties.
+        // 行番号だけを並べ替える。同順位なら元の一覧の名前順を保つ。
         match self.order {
             Order::Name => {}
             Order::Newest => self
@@ -200,7 +200,7 @@ impl Rows {
         let mut update = |i: usize| next.set(&self.skills[i].name, excluded);
         let changed = match row {
             Some(i) => usize::from(update(i)),
-            // Only apply exceptions to rows shown on the confirmation screen.
+            // 確認画面に表示した行だけを例外にする。
             None if self.review == Some(Review::Include) => {
                 self.visible.iter().filter(|&&i| update(i)).count()
             }
@@ -253,7 +253,7 @@ impl Manager {
     }
 
     pub(super) fn request_refresh(&mut self) {
-        // A scan already in flight may have read a copy before sync installed it.
+        // 実行中のスキャンが同期前のコピーを読み取っている場合は再取得する。
         self.refresh_pending = true;
     }
 
@@ -271,7 +271,7 @@ impl Manager {
             let (skills, mut error) = match inventory(&roots, None) {
                 Ok(skills) => (skills, None),
                 Err(error) => {
-                    // A broken location must not prevent editing sync rules.
+                    // 読み取れない保存先があっても同期ルールは編集できるようにする。
                     let mut skills = Vec::new();
                     let names = roots
                         .iter()
@@ -296,7 +296,7 @@ impl Manager {
                     manager.loading = None;
                     app.settings.excluded_skills.body_hits = hits;
                     let rows = &mut manager.rows;
-                    // Only preserve checked rows whose copies are still identical.
+                    // すべてのコピーが変わっていない行だけ、選択状態を引き継ぐ。
                     let mut selected = BTreeSet::new();
                     if error.is_some() {
                         app.failure = error;
@@ -393,7 +393,7 @@ impl Dashboard {
                 rows.scope = scope;
             }
             Edit::HideExcluded(hide) => {
-                // This preference only affects the list. Leave the sync worker running.
+                // 一覧だけに関わる設定なので、同期処理は止めない。
                 let next = Settings {
                     hide_excluded_skills: hide,
                     ..self.settings.clone()
@@ -460,8 +460,8 @@ impl Dashboard {
                     || self.settings.hide_excluded_skills;
                 let leaves_scope = matches!(rows.scope, Scope::Excluded | Scope::Exceptions);
                 self.save_exclusions(next)?;
-                // Ordinary changes only repaint the switches. Preserve the
-                // current search, sort and scroll position in the long list.
+                // 通常の変更ではスイッチだけを描き直し、検索条件や並び順、
+                // スクロール位置を保つ。
                 if filtered && let Some(manager) = &mut self.manager {
                     manager.rows.review = None;
                     if leaves_scope {
@@ -701,7 +701,7 @@ impl Manager {
         header = if review {
             header.child(title).child(badge(state, !excluded))
         } else {
-            // Sibling hit areas keep a sync change separate from row selection.
+            // 行選択と同期の切り替えを別の領域で受け付ける。
             header
                 .child(clickable(
                     ("pick-skill", i),
@@ -1215,7 +1215,7 @@ impl Manager {
             return footer.child(label(t!("deletion.progress"), 14., MUTED));
         }
         if rows.review == Some(Review::Include) {
-            // A double click on Include must not also confirm the exceptions.
+            // 除外解除のダブルクリックで例外の確認まで進まないようにする。
             return footer
                 .child(button(
                     counted!("skills.confirm_include", rows.visible.len()),
@@ -1234,7 +1234,7 @@ impl Manager {
                 ));
         }
         if rows.review.is_some() {
-            // Keep confirmation away from the click that opened the review.
+            // 確定ボタンは確認画面を開いた位置から離して配置する。
             return footer
                 .child(div().flex_1())
                 .child(clickable(

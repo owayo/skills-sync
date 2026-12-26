@@ -39,7 +39,7 @@ impl Language {
     }
 }
 
-// Format on display so a worker error can stay visible across language changes.
+// 言語を切り替えた後も同期エラーを表示できるよう、表示時に文言を組み立てる。
 #[derive(Debug)]
 pub struct Message {
     key: &'static str,

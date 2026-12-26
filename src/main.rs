@@ -45,7 +45,7 @@ fn initialize(interactive: bool) -> Result<Option<Session>> {
     if let Err(e) = lock.try_lock() {
         let marker = layout.data.join("headless.running");
         if interactive && layout.data.join("tray.running").try_exists()? {
-            // A second launch should raise the existing window, even on Windows.
+            // Windows を含め、二重起動時は既存のウィンドウを前面に出す。
             if let Err(error) = File::create_new(layout.data.join("open.request"))
                 && error.kind() != std::io::ErrorKind::AlreadyExists
             {
@@ -56,8 +56,8 @@ fn initialize(interactive: bool) -> Result<Option<Session>> {
         if !interactive || !marker.try_exists()? {
             return Err(e).context(msg("error.running"));
         }
-        // The headless worker completes any in-progress writes and gives the
-        // single-instance lock to the interactive process before it takes over.
+        // 軽量モードの書き込みが完了し、単一起動用のロックが
+        // 解放されてから画面付きのプロセスに引き継ぐ。
         fs::remove_file(marker)?;
         let started = std::time::Instant::now();
         while lock.try_lock().is_err() {
@@ -65,7 +65,7 @@ fn initialize(interactive: bool) -> Result<Option<Session>> {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
-    // Only the lock owner may clear markers left by a crashed process.
+    // 異常終了で残った起動情報を消せるのはロックの所有者だけ。
     for file in ["tray.running", "headless.running", "open.request"] {
         let path = layout.data.join(file);
         if path.try_exists()? {

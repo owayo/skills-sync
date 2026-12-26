@@ -14,7 +14,7 @@ pub(super) struct RuleEditor {
     pub target: Target,
     pub index: Option<usize>,
     matches: Matches,
-    // Key by name so an inventory refresh cannot apply a click to a different row.
+    // 一覧の更新で行が入れ替わっても、クリックしたスキルを名前で特定する。
     toggled: BTreeSet<String>,
     _changes: Subscription,
 }

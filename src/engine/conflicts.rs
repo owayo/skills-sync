@@ -56,9 +56,9 @@ impl Engine {
         );
     }
 
-    // A rollback can be a perfectly ordered edit, e.g. copying an old
-    // directory over the current one. Check the proposed result against
-    // the last committed version, before writing or publishing anything.
+    // 古いフォルダの上書きコピーは、履歴上は通常の編集でも内容が巻き戻る。
+    // 書き込みや他端末への配信の前に、反映予定の内容を
+    // 前回確定した版と比較する。
     fn overwrite_risk(&self, path: &str, after: &Version) -> Option<ReviewReason> {
         let before = self.ledger.catalog.get(path)?;
         let (old, new) = (before.value.as_ref()?, after.value.as_ref()?);
@@ -392,8 +392,8 @@ impl Engine {
                 Arc::make_mut(&mut next.catalog).insert(path.clone(), edit);
             }
         }
-        // Keep the previous complete result too, including any clean merges
-        // and subsequent edits, so the choice can be undone in one step.
+        // 版の選択を一度で取り消せるよう、自動統合やその後の編集を含む
+        // 選択前のスキル全体も残す。
         let history = Arc::make_mut(&mut next.history);
         let mut entry = history.remove(pos);
         let saved = Arc::make_mut(entry.skill.as_mut().unwrap());

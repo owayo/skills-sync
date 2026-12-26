@@ -29,8 +29,8 @@ pub fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-// Hidden directories include .system, .trash and caches created by tools.
-// Claude's reserved names only apply to the skill itself, not its resources.
+// 隠しディレクトリには .system、.trash や各ツールのキャッシュも含まれる。
+// Claude の予約名はスキル名だけに適用し、配下のファイル名には適用しない。
 fn reserved(name: &str, top_level: bool) -> bool {
     if name.starts_with('.') {
         return !matches!(name, "." | "..");
@@ -69,7 +69,7 @@ pub fn remove_excluded<T>(files: &mut BTreeMap<String, T>) -> bool {
     files.len() != before
 }
 
-// A managed subtree must not become a sync root through manual selection.
+// ツールの管理領域は手動でも同期先に指定できないようにする。
 pub fn check_root(path: &Path) -> Result<()> {
     for dir in path.ancestors() {
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
@@ -174,8 +174,8 @@ fn has_marker(path: &Path) -> io::Result<bool> {
     Ok(metadata(&path.join("SKILL.md"))?.is_some_and(|m| m.is_file() && !linked(&m)))
 }
 
-// This also runs before pairing. Never create a root or capture file contents
-// just to populate the picker.
+// ペアリング前にも実行するため、候補の列挙では同期先を作成せず、
+// ファイルの内容も取り込まない。
 #[cfg(any(test, target_os = "macos", windows))]
 pub fn discover_skills(root: &Path) -> Result<Vec<String>> {
     Ok(skill_directories(root)?
@@ -287,8 +287,8 @@ impl BodyCache {
     }
 }
 
-// Resolve only the explicitly selected roots. Never traverse nested links,
-// including a junction created after the directory was scanned.
+// 明示的に選択された同期先だけを解決する。走査後に作られた
+// ジャンクションを含め、その配下のリンクはたどらない。
 fn destination(root: &Path, relative: &str) -> Result<PathBuf> {
     check_path(relative)?;
     ensure!(root.canonicalize()? == root, msg("error.changed_root"));
@@ -376,8 +376,8 @@ impl Scanner {
         self.bodies.0.clear();
     }
 
-    // An intentionally different on-disk encoding survives every scan.
-    // Cache successful comparisons by immutable object identity.
+    // 改行コードだけが異なるファイルはスキャン後もそのまま残る。
+    // 一致を確認した組み合わせを内容ごとに記録し、次回の比較を省く。
     pub fn matches_target(
         &mut self,
         objects: &Path,

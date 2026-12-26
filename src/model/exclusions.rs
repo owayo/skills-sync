@@ -58,7 +58,7 @@ impl Rule {
     }
 }
 
-// Persist the original spelling, but compare names just like the sync engine.
+// 元の表記を保存し、比較には同期処理と同じ規則を使う。
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Vec<String>", into = "Vec<String>")]
 struct Manual(Arc<BTreeMap<String, String>>);
@@ -99,8 +99,8 @@ pub struct Exclusions {
         skip_serializing_if = "Vec::is_empty"
     )]
     rules: Vec<Rule>,
-    // First matching rule per skill, recomputed from local copies. Never persist
-    // a derived match as a manual exclusion or share it with another computer.
+    // スキルごとに最初に一致したルールをローカルのコピーから求め直す。
+    // 判定結果を個別除外として保存したり、別の端末に送ったりしない。
     #[serde(skip)]
     pub body_hits: Arc<BTreeMap<String, usize>>,
 }
@@ -172,8 +172,8 @@ impl Exclusions {
         self.rules.iter().position(|rule| rule.matches_name(key))
     }
 
-    // Search the entire document, including long lines. Retain enough input
-    // across reads for UTF-8 character boundaries and decomposed spellings.
+    // 長い行も含めて全文を検索する。UTF-8 の文字や分解表記が
+    // 読み込みの境界をまたいでも判定できるように末尾を残す。
     pub fn body_match(&self, mut input: impl Read) -> Result<Option<usize>> {
         let Some(longest) = self
             .rules
@@ -253,7 +253,7 @@ impl Exclusions {
         Arc::make_mut(&mut self.exceptions.0).remove(key).is_some()
     }
 
-    // The editor can allow a match before its new body rule has been scanned.
+    // 編集画面では、新しい本文ルールを走査する前にも例外を設定できる。
     #[cfg(any(test, target_os = "macos", windows))]
     pub fn allow_exception(&mut self, name: &str) {
         let key = skill_key(name);
@@ -270,7 +270,7 @@ impl Exclusions {
         let matched = self.rule_for(&key).is_some();
         if excluded {
             self.remove_exception(&key);
-            // Restoring a rule must not leave a permanent manual exclusion.
+            // ルールによる除外に戻すときは、個別除外を残さない。
             if !matched {
                 Arc::make_mut(&mut self.manual.0).insert(key, name.to_owned());
             }

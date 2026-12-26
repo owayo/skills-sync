@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Build an unsigned installer from the same executable as the portable app.
+# ポータブル版と同じ実行ファイルから未署名のインストーラーを作る。
 arm=${1:?Pass the Apple Silicon executable}
 output=${2:?Pass the destination .pkg}
 stage=$(mktemp -d)
@@ -13,7 +13,7 @@ mv "$stage/Skills Sync.app" "$stage/root/"
 app="$stage/root/Skills Sync.app"
 version=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
 
-# Never relocate an update to an unrelated copy in Downloads or a mounted volume.
+# ダウンロード先やマウント中のボリュームにある別のコピーを更新しない。
 components="$stage/components.plist"
 pkgbuild --analyze --root "$stage/root" "$components"
 plutil -replace 0.BundleIsRelocatable -bool false "$components"

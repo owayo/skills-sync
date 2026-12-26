@@ -8,7 +8,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-// Bound both allocation and worst-case line diff work on the sync thread.
+// 同期処理で使うメモリと行単位の差分計算量に上限を設ける。
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_LINES: usize = 4096;
 
@@ -20,8 +20,8 @@ pub fn eligible(path: &str) -> bool {
     })
 }
 
-// Check UTF-8 and the original object while normalizing only CRLF. Keep
-// memory bounded even for a binary object with no newline in its first MiB.
+// CRLF だけを正規化しながら UTF-8 と元の内容を検証する。
+// 改行のない大きなバイナリでもメモリ使用量を一定範囲に収める。
 fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
     if !valid_hash(&blob.hash) || blob.size > crate::storage::MAX_SIZE {
         return None;
@@ -40,7 +40,7 @@ fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
         if bytes.contains(&0) {
             return None;
         }
-        // A chunk may end in the middle of a character or a CRLF pair.
+        // 読み込みの境界が文字や CRLF の途中に来ることがある。
         let text = match std::str::from_utf8(bytes) {
             Ok(text) if n == 0 => text,
             Ok(text) => text.strip_suffix('\r').unwrap_or(text),
@@ -93,8 +93,8 @@ pub fn read(objects: &Path, blob: &Blob) -> Option<String> {
     (text.lines().count() <= MAX_LINES).then_some(text)
 }
 
-// Treat skill metadata as one unit. Never synthesize a header by mixing
-// independent edits to different keys, or guess where an unclosed header ends.
+// メタデータはひとまとまりで扱う。別々のキーへの編集を混ぜたり、
+// 閉じていないヘッダーの終端を推測したりしない。
 fn frontmatter(text: &str) -> Option<&str> {
     let text = text.trim_start_matches('\u{feff}');
     let mut lines = text.split_inclusive('\n');
@@ -129,14 +129,14 @@ pub(super) fn combine(
     if !eligible(path) || [base, a, b].iter().any(|blob| blob.executable) {
         return Ok(None);
     }
-    // Peers must call the diff algorithm with the same argument order.
+    // 各端末で同じ順序で差分計算に入力する。
     let (a, b) = if a < b { (a, b) } else { (b, a) };
     let (Some(base), Some(left), Some(right)) =
         (read(objects, base), read(objects, a), read(objects, b))
     else {
         return Ok(None);
     };
-    // An older client may still advertise a line-ending conversion as an edit.
+    // 旧版の端末は改行コードだけの変更も編集として送ることがある。
     let normalized = base.replace("\r\n", "\n");
     let merged = if left.replace("\r\n", "\n") == normalized {
         right.clone()
@@ -145,7 +145,7 @@ pub(super) fn combine(
     } else if let Ok(merged) = diffy::merge(&base, &left, &right) {
         merged
     } else {
-        // Never install conflict markers as instructions.
+        // 競合マーカーをスキルの指示として書き込まない。
         return Ok(None);
     };
     if merged.len() as u64 > MAX_BYTES || merged.lines().count() > MAX_LINES {

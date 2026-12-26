@@ -89,7 +89,7 @@ fn preview_bounds(parent: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixe
     }
     .min(screen.size.width);
     let height = px(680.).min(screen.size.height);
-    // Keep the row actions on the right of the list accessible on narrow screens.
+    // 狭い画面でも一覧右端の操作ボタンが隠れないようにする。
     let x = if right >= width {
         parent.right() + gap
     } else if left >= width {

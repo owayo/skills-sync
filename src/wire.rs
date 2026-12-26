@@ -25,8 +25,8 @@ use crate::{
 
 const CHUNK: usize = 60 * 1024;
 const MAX_MESSAGE: usize = 16 << 20;
-// Increment whenever peers could choose different results for the same
-// input. Display versions can be identical across incompatible builds.
+// 同じ入力から端末ごとに異なる結果が出る変更では、この番号を上げる。
+// 表示上のバージョンが同じでも互換性があるとは限らない。
 const RECONCILIATION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -38,10 +38,10 @@ pub struct Hello {
     pub(crate) reconciliation: u32,
     #[serde(default)]
     pub conflict_mode: ConflictMode,
-    // Absent on older clients. Never advertise excluded names.
+    // 旧版にはこの項目がない。除外した名前は送らない。
     #[serde(default)]
     selective: Option<bool>,
-    // Some peers can request markers before deciding which assets to fetch.
+    // 対応する端末は補助ファイルを要求する前に本文を取得できる。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) marker_first: Option<bool>,
 }
@@ -54,7 +54,7 @@ impl Hello {
 
 pub struct Snapshot {
     pub hello: Hello,
-    // Keep the pre-filter identity to avoid rebuilding an unchanged snapshot.
+    // 変更のないスナップショットを作り直さずに済むよう、絞り込み前の参照を保持する。
     pub source: Arc<Catalog>,
     pub catalog: Arc<Catalog>,
     pub objects: PathBuf,
@@ -64,7 +64,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn from_engine(engine: &Engine, name: String) -> Result<Self> {
-        // Never advertise a provisional winner, even through a third peer.
+        // 保留中の暫定結果は第三の端末を経由する場合も含め、配信しない。
         let mut catalog = engine.ledger.catalog.clone();
         let held: BTreeSet<_> = engine.ledger.pending().map(|s| s.name.as_str()).collect();
         if !held.is_empty() {
@@ -247,13 +247,13 @@ impl Connection {
 
     fn download(&mut self, local: &Snapshot, marker_first: bool) -> Result<Catalog> {
         let mut catalog: Catalog = self.receive_json()?;
-        // Older peers may still advertise managed files. Never request their contents.
+        // 旧版が管理領域のファイルを通知してきても、その内容は要求しない。
         remove_excluded(&mut catalog);
         catalog.retain(|path, _| !local.excluded.matches(path));
         validate(&catalog)?;
         if local.excluded.has_body_rules() {
-            // Older senders accept one request per exchange. Stage that request
-            // in full, but only retain objects for skills that pass the rules.
+            // 旧版への要求は一回に限られるため、全件を一時保存してから
+            // ルールで除外されなかったスキルのファイルだけを残す。
             let staged = tempfile::tempdir_in(&local.objects)?;
             self.fetch(local, &catalog, staged.path(), marker_first)?;
             let mut blocked = BTreeSet::new();
@@ -317,8 +317,8 @@ impl Connection {
         self.send_json(&needed.keys().collect::<Vec<_>>())?;
         for blob in needed.values() {
             let mut temp = NamedTempFile::new_in(destination)?;
-            // The peer waits for our next message after the final chunk.
-            // Hash as we write so it never has to wait for a second full read.
+            // 最後のデータを送った相手は次の応答を待っている。
+            // 再読み込みで待たせないよう、書き込みと同時にハッシュを計算する。
             let mut hash = blake3::Hasher::new();
             let mut remaining = blob.size;
             loop {
@@ -346,8 +346,8 @@ pub fn exchange(
     activity: &Arc<Activity>,
 ) -> Result<Update> {
     let mut conn = Connection::open(stream, client, key, active)?;
-    // The initiator proves possession of the live session before the responder
-    // discloses even the device name.
+    // 接続元がこのセッションで認証に成功するまで、応答側は
+    // 端末名も開示しない。
     if client {
         conn.send_json(&local.hello)?;
     }
@@ -360,9 +360,9 @@ pub fn exchange(
         msg("error.device")
     );
     ensure!(valid_hash(&hello.digest), msg("error.digest"));
-    // A legacy initiator starts uploading immediately after our reply.
-    // Close before replying, even for identical digests. Report the
-    // authenticated peer separately from transient connection failures.
+    // 旧版の接続元は応答直後に送信を始めるため、ダイジェストが
+    // 一致しても応答前に切断する。認証済み端末の互換性の問題は
+    // 一時的な接続障害と区別して報告する。
     if !hello.compatible() {
         return Ok(Update {
             hello,
@@ -378,8 +378,8 @@ pub fn exchange(
             remote: None,
         });
     }
-    // With different filters the full digests may never converge. Check both
-    // sides before skipping, since either peer may have changed its filters.
+    // 除外条件が違うとダイジェストが一致しない。どちらの端末でも条件を
+    // 変更できるので、転送を省く前に双方の状態を確認する。
     let selective = hello
         .selective
         .is_some_and(|other| other || local.hello.selective == Some(true));

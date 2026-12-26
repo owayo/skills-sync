@@ -190,7 +190,7 @@ impl Settings {
     }
 
     fn network_key(&self) -> Result<Option<[u8; 32]>> {
-        // An empty key alone is not consent to start syncing local folders.
+        // 参加キーが空でも、明示的に選択するまでローカル同期を開始しない。
         if self.key.is_empty() {
             ensure!(self.local_only || !self.enabled, msg("error.invalid_key"));
             return Ok(None);
@@ -256,8 +256,8 @@ pub struct Report {
 impl Report {
     #[cfg(any(test, target_os = "macos", windows))]
     pub fn inventory_changed_since(&self, previous: &Self) -> bool {
-        // Filling in a missing copy can leave the catalog untouched. Conversely,
-        // an edit in every folder changes the catalog without any installs.
+        // コピーの補完ではカタログが変わらないことがある。
+        // 全保存先で同じ編集をした場合は書き込みがなくてもカタログが変わる。
         self.checked != 0
             && (previous.checked == 0
                 || self.changed != previous.changed
@@ -534,8 +534,8 @@ fn run(
                 restore = None;
                 report.synced(&engine, changed);
                 if let Some(key) = network_key {
-                    // A busy port must not stop local mirroring. Retry on the
-                    // next scan, without serving an outdated catalog.
+                    // ポートが使用中でもローカル同期を続ける。古いカタログの配信を止め、
+                    // 次のスキャンで接続を再試行する。
                     if let Err(error) = publish(&mut network, key, &engine, layout) {
                         network = None;
                         report.network_error =

@@ -168,13 +168,13 @@ impl Network {
             match result {
                 Ok(update) => updates.push((addr, update)),
                 Err(e) if client => *error = Some(NetworkIssue::Connect(addr.ip(), e.to_string())),
-                Err(_) => {} // Unauthenticated traffic is not a peer.
+                Err(_) => {} // 認証前の通信は接続先として扱わない。
             }
         }
         if Instant::now() >= self.advertise {
             self.advertise = Instant::now() + INTERVAL;
-            // The limited broadcast may follow a VPN's default route and
-            // miss the host's physical interfaces. Announce on each subnet.
+            // 限定ブロードキャストは VPN の既定経路に流れ、物理回線に届かないことがある。
+            // 各サブネットに個別に通知する。
             let mut announced = false;
             let mut failed = None;
             for ip in broadcast_addresses() {
@@ -210,7 +210,7 @@ impl Network {
                         && recognized(&self.key, &packet[..n])
                         && packet[..32] < self.beacon[..32] =>
                 {
-                    // Exactly one side dials. Both sides send changes.
+                    // 接続を開始するのは片方の端末だけで、変更は双方向に送る。
                     self.spawn(addr, None);
                 }
                 Ok(_) => {}

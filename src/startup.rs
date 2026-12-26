@@ -8,7 +8,7 @@ const ID: &str = "dev.skills-sync.desktop";
 pub fn save(layout: &Layout, previous: &Settings, next: &Settings) -> Result<()> {
     let before = previous.configured() && previous.auto_start;
     let changed = before != next.auto_start;
-    // An isolated home must never change the signed-in user's login items.
+    // 検証用ホームを指定したときは、実際のユーザーのログイン項目を変更しない。
     if !changed || std::env::var_os("SKILLS_SYNC_HOME").is_some() {
         return layout.save(next);
     }

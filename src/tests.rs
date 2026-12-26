@@ -294,7 +294,7 @@ fn different_delivery_orders_prefer_edits_over_joined_imports() {
     b.scan();
     a.write(0, MARKER, second);
     a.scan();
-    // All three exchanges start before any peer applies the results.
+    // どの端末も結果を反映する前に、三つの通信をすべて開始する。
     let (at_a, _) = pair(&a, &b, true);
     let (early, _) = pair(&relay, &b, true);
     let (late, _) = pair(&relay, &a, true);
@@ -310,7 +310,7 @@ fn different_delivery_orders_prefer_edits_over_joined_imports() {
     let left = &a.engine.ledger.catalog[MARKER];
     let right = &relay.engine.ledger.catalog[MARKER];
     assert_eq!(left.clock, right.clock);
-    // Joining two imports first must not give them priority over an edit.
+    // 初回コピー同士を先に統合しても、編集済みの版を優先する。
     assert_eq!(left.value, right.value);
     a.check(MARKER, second.as_bytes());
     sync(&mut a, &mut relay);
@@ -380,7 +380,7 @@ fn missing_base_or_old_catalog_does_not_block_sync() {
     b.check(MARKER, b"A\n-\nB\n");
     assert_eq!(a.engine.ledger.catalog, b.engine.ledger.catalog);
 
-    // An older peer echoes the identical file and clock without the optional hint.
+    // 旧版の端末が元の版の情報を省いて同じファイルと時計を返す。
     let mut legacy = serde_json::to_value(&b.engine.ledger.catalog).unwrap();
     legacy[MARKER]
         .as_object_mut()
@@ -794,7 +794,7 @@ fn mixed_peer_catalog_skips_managed_files_before_download() {
     a.write(0, MARKER, "public");
     a.write(0, "old/SKILL.md", "private");
     a.scan();
-    // Simulate a peer with an older exclusion policy.
+    // 古い除外規則を使う端末を再現する。
     let catalog = Arc::make_mut(&mut a.engine.ledger.catalog);
     let private = catalog.remove("old/SKILL.md").unwrap();
     let hash = private.value.as_ref().unwrap().hash.clone();
@@ -2155,7 +2155,7 @@ fn keyword_body_rules_filter_transfers() {
         if legacy {
             sender.hello.marker_first = None;
         } else {
-            // A new peer must never be asked for assets of a rejected marker.
+            // 本文の先行送信に対応した端末には、除外したスキルの補助ファイルを要求しない。
             let asset = sender.catalog["review/asset"].value.as_ref().unwrap();
             fs::remove_file(sender.objects.join(&asset.hash)).unwrap();
         }
@@ -2307,7 +2307,7 @@ fn keyword_either_transfers() {
     assert_eq!(a.engine.ledger.catalog.len(), 2);
     assert_eq!(a.engine.scanner.excluded.body_hits.len(), 1);
     assert_eq!(a.engine.scanner.excluded.body_hits["left-body"], 0);
-    // No request for a marker that can already be excluded by its name.
+    // 名前で除外できるスキルは本文も要求しない。
     let marker = b.engine.ledger.catalog["right-PRIVATE-name/SKILL.md"]
         .value
         .as_ref()
@@ -2646,8 +2646,8 @@ fn sync_guard_duplicate_imports_cannot_roll_back_three_computers() {
             a.write(0, MARKER, "old\n");
             a.scan();
             sync(&mut a, &mut c);
-            // Editing on C advances a different actor once. Both C and the
-            // untouched import on B now have two counters with value 1.
+            // C の編集で別の書き手の時計が一つ進む。C の編集版と B の未編集のコピーは
+            // どちらも値が 1 のカウンターを二つ持つ。
             c.write(0, MARKER, "new\n");
             c.scan();
             sync(&mut a, &mut c);
@@ -2726,7 +2726,7 @@ fn sync_guard_incompatible_peer_never_exchanges_catalogs() {
         a.check(MARKER, b"new\n");
         c.check(MARKER, b"new\n");
     }
-    // A compatible peer that reconnects can immediately transfer again.
+    // 互換性のある端末が再接続したら、すぐに転送を再開できる。
     sync(&mut a, &mut b);
     b.check(MARKER, b"new\n");
     a.check("private/SKILL.md", b"must never transfer");
@@ -2755,8 +2755,8 @@ fn sync_guard_upgraded_ledgers_require_a_choice_even_in_automatic_mode() {
             pc.write(1, MARKER, value);
             pc.scan();
         }
-        // Read an actual ledger without the origin field. Older clients
-        // can also leave the same joined clock with different contents.
+        // 変更元の情報がない旧形式の台帳を読み込む。旧版では統合後の時計が
+        // 同じでも、異なる内容が残ることがある。
         let file = b.engine.data.join("ledger.json");
         let mut legacy: serde_json::Value =
             serde_json::from_reader(File::open(&file).unwrap()).unwrap();
@@ -2843,7 +2843,7 @@ fn sync_guard_ordered_rollback_is_private_until_selected() {
         sync(&mut a, &mut b);
     }
     let previous = a.engine.ledger.catalog.clone();
-    // All folders changed at once. The only original is in the ledger.
+    // 全保存先が同時に変わり、元の版は台帳にだけ残っている。
     for root in 0..2 {
         a.write(root, MARKER, "old\r\n");
     }

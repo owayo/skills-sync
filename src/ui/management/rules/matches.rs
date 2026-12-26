@@ -32,7 +32,7 @@ pub(super) struct Results {
     unreadable: usize,
 }
 
-// Dropping the editor or replacing a query also stops a large file mid-scan.
+// 編集画面を閉じたり検索条件を変えたりしたら、大きなファイルの読み込みも途中で止める。
 struct PreviewReader<'a, R> {
     file: R,
     token: &'a Weak<()>,
@@ -100,8 +100,8 @@ impl RuleEditor {
             return;
         }
 
-        // The editor exclusively owns the token. A late completion can only
-        // publish results while this exact query and inventory are current.
+        // 編集画面だけがトークンを保持する。検索条件や一覧が変わった後に
+        // 前の検索が完了しても、その結果は表示しない。
         let token = Arc::new(());
         let current = Arc::downgrade(&token);
         let worker = current.clone();
@@ -137,8 +137,8 @@ impl RuleEditor {
 
 impl Results {
     fn apply_changes(&self, skills: &[Skill], toggled: &BTreeSet<String>, next: &mut Exclusions) {
-        // Only the final preview can grant an exception. A narrower keyword
-        // must never allow a skill that disappeared from the list.
+        // 検索条件を絞ったとき、最終プレビューから消えたスキルに
+        // 例外を適用しない。
         for &(i, _) in &self.hits {
             let skill = &skills[i];
             if toggled.contains(&skill.key) && !next.remove_exception(&skill.key) {

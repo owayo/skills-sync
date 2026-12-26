@@ -27,8 +27,8 @@ cmp "$executable" "$source_bundle/Contents/MacOS/skills-sync"
 cmp LICENSE "$app/Contents/Resources/LICENSE"
 [[ -f $agent ]]
 
-# A package installed by an administrator can be read-only inside a writable
-# Applications folder. The old bundle must survive the exchange intact.
+# アプリケーションフォルダに書き込めても、管理者が入れたアプリは読み取り専用の場合がある。
+# 入れ替え後も旧版が元の状態で残ることを確認する。
 old=$(stat -f %i "$executable")
 chmod a-w "$app"
 "${installer[@]}" install-bundle "$directory" "$source_bundle"
@@ -40,7 +40,7 @@ previous=("$directory"/.skills-sync.*.app)
 [[ $(stat -f %i "${previous[0]}/Contents/MacOS/skills-sync") == "$old" ]]
 codesign --verify --strict "${previous[0]}"
 
-# A failed signature check must leave the installed version untouched.
+# 署名の検証に失敗した場合は、インストール済みの版をそのまま残す。
 ditto "$source_bundle" "$root/broken.app"
 echo tampered >> "$root/broken.app/Contents/Resources/AppIcon.icns"
 if "${installer[@]}" install-bundle "$directory" "$root/broken.app" 2>"$root/error"; then

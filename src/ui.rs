@@ -262,7 +262,7 @@ impl Dashboard {
             }
             Action::Language(language) => {
                 if self.settings.language != language {
-                    // Language is local to this computer. Do not restart the sync worker.
+                    // 表示言語はこの端末だけに適用し、同期処理は再起動しない。
                     let next = Settings {
                         language,
                         ..self.settings.clone()

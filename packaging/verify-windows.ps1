@@ -1,4 +1,4 @@
-# Exercise the installer only on an isolated GitHub-hosted Windows runner.
+# インストーラーの検証は GitHub が提供する隔離された Windows ランナーだけで行う。
 param([string] $Setup, [string] $Binary, [string] $Version)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\Skills Sync'
@@ -58,7 +58,7 @@ try {
     $env:SKILLS_SYNC_HOME = $previousHome
     Remove-Item -LiteralPath $testHome -Recurse -Force
 }
-# A negative ID selects the same icon resource that GPUI loads, regardless of its index.
+# 負の ID を指定し、格納順にかかわらず GPUI と同じアイコンを選ぶ。
 Add-Type -AssemblyName System.Drawing.Common
 foreach ($size in 16, 32) {
     $icon = [System.Drawing.Icon]::ExtractIcon($app, -1, $size)

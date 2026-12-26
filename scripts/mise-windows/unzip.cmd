@@ -1,5 +1,5 @@
 @echo off
-rem Only handle the unzip ARCHIVE -d DIRECTORY invocation used by mise-action.
+rem mise-action が使う unzip ARCHIVE -d DIRECTORY 形式だけを扱う。
 if "%~1"=="" exit /b 2
 if not "%~2"=="-d" exit /b 2
 if "%~3"=="" exit /b 2

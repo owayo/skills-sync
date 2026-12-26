@@ -1,2 +1,2 @@
-// GPUI loads the window class icon from resource ID 1 in the executable.
+// GPUI は実行ファイルのリソース ID 1 からウィンドウクラスのアイコンを読み込む。
 1 ICON "app-icon.ico"

@@ -26,7 +26,7 @@ struct SkillReview {
 }
 
 impl SkillReview {
-    // On the very first scan there may be no published copy to compare to.
+    // 初回スキャンでは、比較できる同期済みの版がないことがある。
     fn baseline(&self) -> &Tree {
         if self.event.pending.is_some()
             && self.current.is_empty()
@@ -73,7 +73,7 @@ fn changes(objects: &Path, current: &Blob, saved: &Blob) -> Option<Vec<String>> 
     let before = text::read(objects, current)?;
     let after = text::read(objects, saved)?;
     let patch = diffy::create_patch(&before, &after).to_string();
-    // The legend names the two versions in the selected language.
+    // 凡例には選択中の言語で比較する二つの版を表示する。
     Some(patch.lines().skip(2).map(str::to_owned).collect())
 }
 

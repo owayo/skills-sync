@@ -42,8 +42,8 @@ pub enum ConflictMode {
     Always,
 }
 
-// An initial scan can observe the same file in several independent folders.
-// Its clock alone cannot distinguish that from an edit on a second computer.
+// 初回スキャンでは同じファイルを独立した複数のフォルダで検出し得る。
+// 時計だけでは別の端末での編集と区別できない。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Origin {
@@ -60,17 +60,17 @@ pub struct Version {
     origin: Origin,
     // 削除は値なしで記録し、全端末への伝播後も記録を保持する。
     pub value: Option<Blob>,
-    // Optional hint only. Never request or serve historical objects over the wire.
+    // 統合の手掛かりにだけ使い、履歴のファイルは端末間で要求も送信もしない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    // Source filesystem time can trigger review but never orders revisions.
+    // 元ファイルの更新時刻は確認の要否にだけ使い、版の前後関係には使わない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chosen: bool,
 }
 
-// Higher priority reasons take precedence when grouping a skill's changes.
+// スキル単位で変更をまとめるときは優先度の高い理由を採用する。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewReason {
@@ -95,7 +95,7 @@ pub struct Backup {
     pub reason: Option<ReviewReason>,
     #[serde(default)]
     pub merged: bool,
-    // Older ledgers have only the single displaced file.
+    // 旧形式の台帳には置き換えられたファイル一つ分の記録しかない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<Arc<SkillConflict>>,
 }
@@ -122,8 +122,8 @@ pub struct SkillConflict {
     pub name: String,
     pub copies: Vec<SkillCopy>,
     pub selected: Option<usize>,
-    // Private until a user has selected a copy. Includes tombstones and
-    // clocks for files present on just one side of the conflict.
+    // ユーザーが版を選ぶまで非公開とする。削除記録と
+    // 片方の版にだけあるファイルの時計も含む。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<Catalog>,
 }
@@ -267,9 +267,9 @@ fn covers(a: &Clock, b: &Clock) -> bool {
     b.iter().all(|(id, n)| a.get(id).is_some_and(|m| m >= n))
 }
 
-// The peers doing the same merge must produce the same clock immediately.
-// Give each pair of branches a shared actor. Repeated edits by the same
-// writers advance its counter instead of adding an actor per file revision.
+// 同じ統合を行う端末で直ちに同じ時計を得るため、分岐の組ごとに
+// 共通の識別子を割り当てる。同じ書き手による再編集では
+// 識別子を増やさず、既存のカウンターを進める。
 fn merge_actor(a: &Clock, b: &Clock) -> Result<String> {
     fn ahead<'a>(a: &'a Clock, b: &Clock) -> Vec<&'a str> {
         a.iter()
@@ -288,8 +288,8 @@ impl Version {
         if self.clock == incoming.clock {
             return Some(ReviewReason::Divergent);
         }
-        // Old joins could be published as a successor of the version they
-        // displaced. A clock alone is not proof of a deliberate edit.
+        // 旧版では統合結果が上書き前の版の後継として配信されることがあった。
+        // 時計だけでは意図した編集と判断できない。
         let unknown = |v: &Self| v.origin == Origin::Unknown && !v.chosen;
         if unknown(incoming) || (concurrent && unknown(self)) {
             return Some(ReviewReason::UnknownOrigin);
@@ -300,7 +300,7 @@ impl Version {
         if [self.origin, incoming.origin].contains(&Origin::Import) {
             return Some(ReviewReason::Import);
         }
-        // A real edit can safely survive a concurrent deletion in Safe mode.
+        // 安全優先でも、実際の編集と削除が競合した場合は編集を残せる。
         Some(if self.value.is_some() && incoming.value.is_some() {
             ReviewReason::Concurrent
         } else {
@@ -314,7 +314,7 @@ impl Version {
         value: Option<Blob>,
         observed_path: Option<&str>,
     ) -> Result<Self> {
-        // Never infer an editing base for a restore or an unobserved copy.
+        // 復元時や未確認のコピーについて編集元を推定しない。
         let base = observed_path
             .filter(|p| text::eligible(p))
             .and_then(|_| parent?.value.as_ref())
@@ -355,15 +355,15 @@ impl Version {
         }
     }
 
-    // Return true only when a clean text merge replaced the whole-file choice.
+    // ファイルを丸ごと選ぶ代わりに本文の統合が成功した場合だけ true を返す。
     fn resolve_concurrent(&mut self, other: &Self, combined: Option<Blob>) -> Result<bool> {
         let actor = if combined.is_some() {
             Some(merge_actor(&self.clock, &other.clock)?)
         } else {
             None
         };
-        // Choose before joining. Even a join of many imports is still an
-        // import. Never turn a legacy clock into evidence of an edit.
+        // 時計を合わせる前に採用する版を決める。初回コピー同士の統合は
+        // 初回コピーとして扱い、旧版の時計から編集と推定しない。
         let prefer_other = match (&self.value, &other.value) {
             (Some(_), Some(_)) if self.origin != other.origin => {
                 self.origin == Origin::Import || other.origin == Origin::Edit
@@ -371,7 +371,7 @@ impl Version {
             _ => other.value > self.value,
         };
         self.join_clock(other);
-        // A join is never an explicit user decision about both inputs.
+        // 時計の統合は、ユーザーが両方の版を確認して選択したことを意味しない。
         self.chosen = false;
         if prefer_other {
             self.origin = other.origin;
@@ -383,8 +383,8 @@ impl Version {
             }
             return Ok(false);
         }
-        // A peer without the base may join the same clocks but keep just
-        // one input. The merged content must supersede that join.
+        // 元の版がない端末は同じ時計を統合しても片方の内容しか残せない。
+        // 本文を統合できた版をその結果よりも新しくする。
         if let Some(actor) = actor
             && (self.clock.len() < MAX_ACTORS || self.clock.contains_key(&actor))
         {
@@ -430,8 +430,8 @@ impl Ledger {
         let (Some(base), Some(a), Some(b)) = (&left.base, &left.value, &right.value) else {
             return Ok(None);
         };
-        // Require a local record for this path. A peer-supplied hash alone
-        // cannot select an arbitrary historical object as the merge base.
+        // 統合元にはこのパスのローカル履歴が必要。相手が送ったハッシュだけで
+        // 任意の履歴ファイルを選べないようにする。
         let Some(original) = self
             .history
             .iter()
@@ -455,13 +455,13 @@ impl Ledger {
         if let Some(old) = self.catalog.get(path) {
             let divergent = old.clock == incoming.clock && old.value != incoming.value;
             if divergent {
-                // Whole-file joins from several writers can reach the same
-                // clock in different orders with different surviving files.
-                // A single writer cannot legitimately reuse a revision.
+                // 複数の書き手がいる場合、版を丸ごと選ぶ順序によって、
+                // 統合後の時計が同じでも異なる内容が残ることがある。
+                // 一人の書き手が同じ版番号を再利用することは認めない。
                 ensure!(old.clock.len() > 1, msg("error.different_data").with(path));
             } else if covers(&old.clock, &incoming.clock) {
-                // A client without the optional base field must also reach an
-                // identical catalog digest. Never invent a missing ancestry.
+                // 編集元の情報を持たない端末ともカタログのダイジェストを一致させる。
+                // 不明な編集元は補完しない。
                 if old.clock == incoming.clock {
                     let clear_base = old.base.is_some() && old.base != incoming.base;
                     let chosen = old.chosen && incoming.chosen;
@@ -500,8 +500,8 @@ impl Ledger {
             };
             if !same {
                 for blob in [&old.value, &new_value].into_iter().flatten() {
-                    // A concurrent deletion is also a choice, even if the
-                    // surviving file won the automatic comparison.
+                    // 自動判定でファイルが残る場合でも、同時に行われた削除を
+                    // 選択肢として記録する。
                     if incoming.value.as_ref() != Some(blob)
                         || ((concurrent || reason.is_some())
                             && (old.value.is_none() || new_value.is_none()))

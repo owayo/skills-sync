@@ -36,7 +36,7 @@ app_running() {
 
 stop_app() {
     echo "Stopping Skills Sync..."
-    # The running worker finishes pending writes and releases app.lock on exit.
+    # 終了時に同期処理が残りの書き込みを完了し、app.lock を解放する。
     "$1/Contents/MacOS/skills-sync" --stop
     for ((attempt = 0; attempt < 150; attempt++)); do
         if ! app_running; then return 0; fi
@@ -63,8 +63,8 @@ start_app() {
     return 1
 }
 
-# Reuse the local installation's signing certificate when its key is available.
-# Explicit CODESIGN_IDENTITY also works on the first install and in CI.
+# 秘密鍵が利用できれば、インストール済みのアプリと同じ証明書で署名する。
+# 初回インストールや CI でも CODESIGN_IDENTITY で明示的に指定できる。
 local_bundle() {
     local identity=${CODESIGN_IDENTITY:-} fingerprint
     if [[ -z $identity && -d $app ]]; then
@@ -85,8 +85,8 @@ local_bundle() {
 replace_bundle() {
     local mode=$1 candidate="$stage/$name"
     if [[ $mode == update && ! -w $app ]]; then
-        # A package installed by root may not allow changing its parent.
-        # Reserve a sibling without overwriting anything, then swap in place.
+        # 管理者がインストールしたアプリでは親ディレクトリを変更できない場合がある。
+        # 同じ階層に上書きせずに配置してから入れ替える。
         "$stage/replace" new "$candidate" "$stage.app" || return 1
         if ! "$stage/replace" update "$stage.app" "$app"; then
             "$stage/replace" new "$stage.app" "$candidate" || true
@@ -126,7 +126,7 @@ install_bundle() {
         exit 1
     fi
     if [[ $mode == update && -d $stage/$name ]]; then
-        # If moving the old bundle fails, leave it in staging for recovery.
+        # 旧版を移動できなければ、復旧できるよう作業場所に残す。
         keep=1
         if mkdir -p "$HOME/.Trash" && backup=$(mktemp -d "$HOME/.Trash/skills-sync.XXXXXXXX") &&
             mv "$stage/$name" "$backup/$name"; then

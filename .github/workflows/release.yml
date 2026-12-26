@@ -17,7 +17,7 @@ concurrency:
 
 env:
   MISE_LOCKED: "1"
-  # Only the reusable installer workflow needs NSIS.
+  # NSIS を使うのは共通のインストーラー作成ワークフローだけ。
   MISE_DISABLE_TOOLS: "github:tauri-apps/binary-releases"
   CARGO_TERM_COLOR: always
   BINARY_NAME: skills-sync

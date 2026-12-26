@@ -1,11 +1,11 @@
-# Compatible with GNU Make 3.81 on macOS and Git Bash on Windows.
+# macOS の GNU Make 3.81 と Windows の Git Bash に対応する。
 .DEFAULT_GOAL := help
 
 CARGO_FLAGS ?= --locked
 MISE_CANDIDATES ?= $(HOME)/.local/bin/mise /opt/homebrew/bin/mise /usr/local/bin/mise
 NO_MISE_TARGETS := help uninstall verify-sign
 
-# Use the pinned tools even when a GUI launches make with a limited PATH.
+# GUI から限られた PATH で make を起動した場合も固定した版のツールを使う。
 ifneq ($(SYSTEM_TOOLS),1)
 MISE ?= $(firstword $(shell command -v mise 2>/dev/null) $(wildcard $(MISE_CANDIDATES)))
 ifeq ($(strip $(MISE)),)

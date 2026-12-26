@@ -73,8 +73,8 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    // Show at least one full cycle for a brief save. Long transfers stop
-    // animating as soon as the last outstanding operation finishes.
+    // 短い保存でも最低一周期は表示する。長い転送では
+    // 最後の処理が完了した時点でアニメーションを止める。
     pub fn update(&mut self, active: bool, now: Instant) -> bool {
         if active {
             self.until.get_or_insert(now + CYCLE);
@@ -122,7 +122,7 @@ pub struct Tray {
 
 impl Tray {
     pub fn new() -> Result<Self> {
-        // The native menu handles clicks. Do not queue unused mouse-move events.
+        // クリックは OS のメニューで処理し、使わないマウス移動イベントはキューにためない。
         TrayIconEvent::set_event_handler(Some(|_| {}));
         let title = MenuItem::new("Skills Sync", false, None);
         let toggle = MenuItem::with_id("toggle", t!("tray.pause"), false, None);
@@ -242,7 +242,7 @@ fn pixels(status: Status, frame: usize, color: bool) -> Result<Vec<u8>> {
         ),
         _ => ("M2.5 12l9.5 4.6 9.5-4.6", "M2.5 17l9.5 4.6 9.5-4.6", ""),
     };
-    // Keep the gaps transparent. macOS tints the outline as a template.
+    // 隙間は透明に保つ。macOS では輪郭をテンプレートとして着色する。
     let top = "M2.5 7l9.5-4.6L21.5 7 12 11.6Z";
     let layers = if color {
         let symbol = if status == Status::Paused {
@@ -352,7 +352,7 @@ mod tests {
             let offset = 4 * (y * SIZE as usize + x);
             rgba[offset..offset + 4].try_into().unwrap()
         };
-        // Sample inside the old background and between the lower layers.
+        // 以前の背景部分と、下側の層の隙間を調べる。
         assert_eq!(sample(6, 6)[3], 0);
         assert_eq!(sample(18, 28)[3], 0);
         let [r, g, b, a] = sample(18, 10);

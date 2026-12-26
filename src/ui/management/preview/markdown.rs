@@ -81,7 +81,7 @@ impl Block {
     }
 }
 
-// Only create native text. Links, images and embedded HTML never trigger I/O.
+// テキストだけを描画し、リンク、画像、埋め込み HTML の参照先にはアクセスしない。
 pub(super) fn parse(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut block = Block::default();

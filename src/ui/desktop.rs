@@ -111,7 +111,7 @@ pub fn launch(init: Result<Session>, login: bool) {
         if !login || !resident {
             show(&screen, cx);
         }
-        // Keep the model alive independently of the native window and GPU surface.
+        // ウィンドウや GPU の描画領域を破棄しても、アプリの状態は保持する。
         cx.spawn(async move |cx| {
             let mut pulse = Pulse::default();
             let mut check_request = Instant::now();

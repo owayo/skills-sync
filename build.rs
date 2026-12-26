@@ -1,5 +1,5 @@
 fn main() {
-    // The translation macro reads the catalogs during compilation.
+    // 翻訳マクロはコンパイル時に言語ファイルを読み込む。
     println!("cargo:rerun-if-changed=locales");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

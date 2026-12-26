@@ -13,7 +13,7 @@ cp packaging/Info.plist "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$version" "$plist"
 
-# Derive both scales directly from the app artwork, including the 1024px Retina slot.
+# Retina 用の 1024 ピクセル版を含め、各倍率のアイコンを元画像から直接作る。
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 icons="$stage/AppIcon.iconset"
@@ -34,7 +34,7 @@ for language in en ja; do
 done
 install -m 755 "$binary" "$bundle/Contents/MacOS/skills-sync"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$bundle"
-# Finder caches the icon when an existing bundle is rebuilt in place.
+# 既存のアプリを同じ場所で作り直すと Finder に以前のアイコンが残る。
 touch "$bundle"
 codesign --verify --strict "$bundle"
 printf '%s\n' "$bundle"

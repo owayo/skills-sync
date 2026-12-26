@@ -69,8 +69,8 @@ fn archive_backups(data: &Path, entries: &[Backup]) -> Result<()> {
     save_json(&archive.join(format!("{id}.json")), &entries)
 }
 
-// Drop both sides of the comparison together so a newly excluded path never
-// becomes a deletion. Keep its backup data outside the list of restore actions.
+// 除外を削除と誤認しないよう、比較する両方の記録を同時に外す。
+// バックアップは復元候補の一覧から外して保管する。
 fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
     let mut changed = remove_excluded(Arc::make_mut(&mut ledger.catalog));
     changed |= remove_excluded(Arc::make_mut(&mut ledger.suspended));
@@ -91,8 +91,8 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
     Ok(changed)
 }
 
-// Retain the version clocks privately while excluded. Forget each mirror's
-// observations so that missing files are not interpreted as edits on resume.
+// 除外中も版の時計は非公開で保持する。再開時にファイルの不在を
+// 編集と誤認しないよう、各同期先の前回の記録は消す。
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     if excluded.is_empty() && ledger.suspended.is_empty() {
         return false;
@@ -163,8 +163,8 @@ impl Engine {
             .resolve_rules(&roots, &mut excluded, Some((&ledger, &objects)))?;
         detached |= apply_exclusions(&mut ledger, &excluded);
         validate(&ledger.catalog)?;
-        // Removing a destination only detaches its observation. It must never
-        // turn files in that folder into deletions on the other destinations.
+        // 同期先を外したときは、その同期先の記録だけを消す。
+        // ほかの同期先に削除を伝えない。
         if detached || ledger.bindings != bindings {
             ledger.observed.retain(|root, _| roots.contains(root));
             ledger.bindings = bindings;
@@ -184,7 +184,7 @@ impl Engine {
     }
 
     fn commit(&mut self, mut next: Ledger) -> Result<()> {
-        // Keep the active index bounded without discarding older backup data.
+        // 古いバックアップを残しつつ、使用中の索引の大きさを制限する。
         let mut files = 0;
         let keep = next
             .history
@@ -200,7 +200,7 @@ impl Engine {
             .max(1);
         if next.history.len() > 2048 || keep < next.history.len() {
             let split = next.history.len() - keep.min(1024);
-            // Unresolved choices are live state, even on a busy device.
+            // 履歴が増えても、未解決の競合は選択できる状態で残す。
             let (mut pending, archive): (Vec<_>, Vec<_>) = next.history[..split]
                 .iter()
                 .cloned()
@@ -218,8 +218,8 @@ impl Engine {
         Ok(())
     }
 
-    // Confirm only the live files in the selected skills. Other deletions
-    // discovered on the next scan must still pass the normal volume guard.
+    // 承認の対象は選択したスキルに現存するファイルだけ。
+    // 次のスキャンで見つかったほかの削除には通常の件数確認を適用する。
     pub fn remove_skills(&self, request: &Removal) -> Result<String> {
         ensure!(self.pending_delete.is_none(), msg("error.pending"));
         ensure!(
@@ -256,8 +256,8 @@ impl Engine {
         )
     }
 
-    // Compare every mirror to its own last observation. New, empty mirrors
-    // therefore contribute no deletions. No wall-clock time enters resolution.
+    // 各同期先をそれぞれの前回の記録と比較する。新しい空の同期先は
+    // 削除を発生させない。競合の解決に端末の現在時刻は使わない。
     pub fn reconcile_sources<'a>(
         &mut self,
         remote: impl IntoIterator<Item = (&'a str, &'a Catalog, ConflictMode)>,
@@ -269,8 +269,8 @@ impl Engine {
             self.scanner.invalidate();
         }
         if self.scanner.excluded.has_body_rules() {
-            // Check every mirror before comparing any files with their previous
-            // versions. A match in one folder protects the other copies too.
+            // 一つのフォルダでの一致がほかのコピーにも適用されるため、
+            // 前回の版と比較する前にすべての同期先を調べる。
             let mut excluded = self.scanner.excluded.clone();
             self.scanner.bodies.resolve_rules(
                 &self.roots,
@@ -318,8 +318,8 @@ impl Engine {
                 {
                     continue;
                 }
-                // A newly attached folder never observed the catalog version.
-                // Its pre-existing copy must not masquerade as a later edit.
+                // 新しい同期先にはカタログの版を反映した記録がない。
+                // 既存のコピーをその版より後の編集とみなさない。
                 if attached
                     && synced.is_some()
                     && let Some(blob) = current
@@ -372,8 +372,8 @@ impl Engine {
                 (v.value.is_some() && next.catalog[p].value.is_none()).then_some(p)
             })
             .collect();
-        // During a first-sync hold, local files may never have entered
-        // the public catalog. Include them in the bulk-deletion guard.
+        // 初回同期の保留中は、ローカルのファイルがカタログに未登録でも
+        // 一括削除の件数に含める。
         if !held.is_empty() {
             for scan in &scans {
                 removed.extend(scan.files.keys().filter(|path| {
@@ -400,8 +400,8 @@ impl Engine {
                 anyhow::bail!(msg("error.mass_delete"));
             }
         }
-        // Journal the desired catalog and pre-write observations together.
-        // A crash between any two installs can be repaired on the next scan.
+        // 反映予定のカタログと書き込み前の状態を一緒に記録する。
+        // 書き込みの途中で停止しても次のスキャンで復旧できる。
         let mut operation = (!Arc::ptr_eq(&self.ledger.catalog, &next.catalog))
             .then(|| self.scanner.activity.begin());
         self.commit(next)?;

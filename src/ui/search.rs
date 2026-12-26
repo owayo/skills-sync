@@ -7,7 +7,7 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-// GPUI's input protocol uses UTF-16 offsets. Editing and shaping use byte indices.
+// GPUI の入力位置は UTF-16 のコード単位、編集と描画の位置はバイト単位で扱う。
 fn byte_offset(text: &str, units: usize) -> usize {
     let mut offset = 0;
     for (i, c) in text.char_indices() {
@@ -135,7 +135,7 @@ impl Search {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        // A folder component is at most 255 bytes. Bound clipboard input, too.
+        // フォルダ名は最大 255 バイト。貼り付けによる入力にも上限を設ける。
         let start = range.start;
         let limit = 1024 - (self.text.len() - range.len());
         let value = text[..text.floor_char_boundary(limit.min(text.len()))]
