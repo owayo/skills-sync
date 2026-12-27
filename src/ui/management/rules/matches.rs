@@ -253,7 +253,7 @@ impl RuleEditor {
                                         } = &editor.matches
                                         && Arc::ptr_eq(current, &result)
                                         && let Some(&(i, field)) = result.hits.get(index)
-                                        && let Some(skill) = manager.rows.skills.get(i)
+                                        && let Some(skill) = manager.rows.skills().get(i)
                                     {
                                         let exception =
                                             editor.exception(skill, &app.settings.excluded_skills);

@@ -214,7 +214,7 @@ impl RulePane {
             .when_some(app.sync_error(), |d, error| d.child(label(error, 13., RED)));
         let panel = match self {
             Self::Editor(editor) => panel.child(editor.form(cx)).child(editor.match_panel(
-                &manager.rows.skills,
+                manager.rows.skills(),
                 excluded,
                 cx,
             )),
@@ -252,7 +252,7 @@ impl RulePane {
                     let summary = if manager.inventory_pending() {
                         t!("skills.scanning").into_owned()
                     } else {
-                        let count = manager.rows.rule_count;
+                        let count = manager.rows.totals().by_rule;
                         counted!("rules.matches", count)
                     };
                     panel
