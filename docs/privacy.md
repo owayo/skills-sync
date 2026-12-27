@@ -8,7 +8,7 @@ Skills Sync is a desktop app published by owayo. It works without an account. Th
 
 Skills Sync looks for skill folders and reads the files in the folders you select. It uses file names, contents and version information to compare copies, apply edits and deletions, and let you review or restore earlier versions. Skills can include scripts, reference files and personal information. Review them before enabling sync.
 
-By default, the app keeps settings, folder paths, device information, an optional peer address and the group join key in plain text in `~/.skills-sync/settings.json`. It keeps version records and copies of files under `~/.skills-sync/`. Protect that directory. Old versions can remain there after you delete a skill.
+By default, the app keeps settings, folder paths, an optional peer address and the group join key in plain text in `~/.skills-sync/settings.json`. It stores a device ID in `ledger.json` and keeps version records and copies of files under `~/.skills-sync/`. Protect that directory. Old versions can remain there after you delete a skill.
 
 ## When you connect computers
 
