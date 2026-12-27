@@ -48,3 +48,7 @@ strip = true
 
 [profile.dev]
 debug = 0
+
+# 初めて検査する既存ファイルでも、相手の応答待ち時間内に照合を終える。
+[profile.dev.package.blake3]
+opt-level = 3

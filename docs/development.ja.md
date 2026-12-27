@@ -42,6 +42,8 @@ make ci      # CI と同じ検査 (書き換えない)
 
 ## ローカルでのインストールとテスト
 
+相手の PC を待たせる時間を短くするため、デバッグ版とテストでもファイル検証に使う BLAKE3 を最適化します。`mise exec -- cargo test --locked stream_large_file -- --ignored` で、一時フォルダを使った同一 PC 内の 240 MiB の転送を確認できます。このベンチマークは `make ci` の対象外です。
+
 `make test-install` で、一時フォルダでのインストール、更新、削除を検証できます。PATH 上の Rust を使う場合は `make SYSTEM_TOOLS=1 build` を実行します。
 
 `make install`、`make run`、`make dev` は、新しいビルドの準備ができてから、インストール先で実行中のアプリに終了を要求します。終了を確認したらアプリを入れ替えます。初回も更新時も、インストール後に新しいアプリが起動します。

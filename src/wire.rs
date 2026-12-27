@@ -314,7 +314,7 @@ impl Connection {
         catalog.retain(|path, _| !local.excluded.matches(path));
         validate(&catalog)?;
         if !local.excluded.has_body_rules() {
-            self.fetch(local, &catalog, &local.objects, false)?;
+            self.fetch(local, &catalog, &local.objects, false, None)?;
             return Ok(catalog);
         }
         // 対応する相手からは先に本文を取得し、除外したスキルの補助ファイルは要求しない。
@@ -322,7 +322,13 @@ impl Connection {
         let staged = tempfile::tempdir_in(&local.objects)?;
         let mut inspection = local.inspections.begin(&local.excluded, &local.objects);
         for markers_only in [true, false].into_iter().skip(usize::from(!marker_first)) {
-            self.fetch(local, &catalog, staged.path(), markers_only)?;
+            self.fetch(
+                local,
+                &catalog,
+                staged.path(),
+                markers_only,
+                Some(&mut inspection),
+            )?;
             let mut blocked = BTreeSet::new();
             for (path, version) in &catalog {
                 let (Some((name, _)), Some(blob)) = (path.split_once('/'), &version.value) else {
@@ -367,6 +373,7 @@ impl Connection {
         catalog: &Catalog,
         destination: &Path,
         markers_only: bool,
+        mut inspection: Option<&mut inspection::Inspection<'_>>,
     ) -> Result<()> {
         let mut needed: BTreeMap<&str, &Blob> = BTreeMap::new();
         for blob in catalog
@@ -397,7 +404,10 @@ impl Connection {
                 hash.update(bytes);
                 remaining -= bytes.len() as u64;
             }
-            seal(temp, destination, blob, hash.finalize().to_hex().as_str())?;
+            let file = seal(temp, destination, blob, hash.finalize().to_hex().as_str())?;
+            if let Some(check) = &mut inspection {
+                check.received(&file, blob)?;
+            }
         }
         Ok(())
     }

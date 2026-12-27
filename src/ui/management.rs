@@ -75,6 +75,27 @@ enum Review {
     Include,
 }
 
+impl Edit {
+    fn can_run(&self, loading: bool, removing: bool, review: Option<Review>) -> bool {
+        if removing
+            || (review.is_some() && !matches!(self, Self::Confirm | Self::Cancel | Self::Open(..)))
+        {
+            return false;
+        }
+        // 保存済みルールの番号はスキル一覧の行番号とは独立している。
+        // 例外の変更だけは、保存時に最新のプレビューを確認する。
+        !loading
+            || matches!(
+                self,
+                Self::Rules
+                    | Self::OpenRule(_)
+                    | Self::RuleTarget(_)
+                    | Self::SaveRule
+                    | Self::Scope(_)
+            )
+    }
+}
+
 struct RowStatus {
     matched: Option<RuleMatch>,
     exception: bool,
@@ -351,6 +372,24 @@ impl Manager {
     pub(super) fn request_refresh(&mut self) {
         // 実行中のスキャンが同期前のコピーを読み取っている場合は再取得する。
         self.refresh_pending = true;
+        if let Some(RulePane::Editor(editor)) = &mut self.rule_pane {
+            editor.wait_for_inventory();
+        }
+    }
+
+    fn inventory_pending(&self) -> bool {
+        self.loading.is_some() || self.refresh_pending
+    }
+
+    fn update_rule_preview(&mut self, cx: &mut Context<Screen>) {
+        let pending = self.inventory_pending();
+        if let Some(RulePane::Editor(editor)) = &mut self.rule_pane {
+            if pending {
+                editor.wait_for_inventory();
+            } else {
+                editor.update_matches(&self.rows.skills, cx);
+            }
+        }
     }
 
     fn refilter(&mut self, settings: &Settings) {
@@ -419,15 +458,14 @@ impl Manager {
                     rows.selected = selected;
                     let top = manager.list.logical_scroll_top();
                     rows.skills = Arc::new(skills);
-                    if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
-                        editor.update_matches(&rows.skills, cx);
-                    }
+                    manager.update_rule_preview(cx);
                     manager.refilter(&app.settings);
                     manager.list.scroll_to(top);
                     cx.notify();
                 }
             });
         }));
+        self.update_rule_preview(cx);
     }
 }
 
@@ -459,13 +497,16 @@ impl Dashboard {
         cx: &mut Context<Screen>,
     ) -> Result<()> {
         let manager = self.manager.as_mut().context(t!("error.open_manager"))?;
-        if manager.removing.is_some() || manager.loading.is_some() {
+        // 確認画面を閉じるまで保留した再走査で、確認操作自体を止めない。
+        let loading =
+            manager.loading.is_some() || (manager.refresh_pending && manager.rows.review.is_none());
+        if !edit.can_run(loading, manager.removing.is_some(), manager.rows.review) {
+            if loading && matches!(edit, Edit::ReviewRule(_) | Edit::RemoveRule) {
+                anyhow::bail!(t!("skills.scanning"));
+            }
             return Ok(());
         }
         let rows = &mut manager.rows;
-        if rows.review.is_some() && !matches!(edit, Edit::Confirm | Edit::Cancel | Edit::Open(..)) {
-            return Ok(());
-        }
         let edit = match edit {
             Edit::Confirm if rows.review == Some(Review::Include) => Edit::SetExcluded {
                 row: None,
@@ -589,9 +630,9 @@ impl Dashboard {
                 return Ok(());
             }
             Edit::OpenRule(index) => {
-                let mut editor = RuleEditor::new(index, &self.settings.excluded_skills, window, cx);
-                editor.update_matches(&rows.skills, cx);
+                let editor = RuleEditor::new(index, &self.settings.excluded_skills, window, cx);
                 manager.rule_pane = Some(RulePane::Editor(editor));
+                manager.update_rule_preview(cx);
                 return Ok(());
             }
             Edit::ReviewRule(index) => {
@@ -600,17 +641,19 @@ impl Dashboard {
             }
             Edit::RuleTarget(target) => {
                 if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
+                    editor.input.update(cx, |input, cx| input.focus(window, cx));
                     if editor.target != target {
                         editor.target = target;
-                        editor.update_matches(&rows.skills, cx);
+                        manager.update_rule_preview(cx);
                     }
-                    editor.input.update(cx, |input, cx| input.focus(window, cx));
                 }
                 return Ok(());
             }
             Edit::ToggleException(i) => {
-                if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane {
-                    editor.toggle_exception(&rows.skills[i]);
+                if let Some(RulePane::Editor(editor)) = &mut manager.rule_pane
+                    && let Some(skill) = rows.skills.get(i)
+                {
+                    editor.toggle_exception(skill);
                 }
                 return Ok(());
             }
@@ -619,6 +662,7 @@ impl Dashboard {
                 match (&manager.rule_pane, edit) {
                     (Some(RulePane::Removing(index)), Edit::RemoveRule) => next.remove_rule(*index),
                     (Some(RulePane::Editor(editor)), Edit::SaveRule) => {
+                        editor.input.update(cx, |input, cx| input.focus(window, cx));
                         next.save_rule(editor.index, editor.target, editor.input.read(cx).value())?;
                         editor.apply_exceptions(&rows.skills, &mut next)?;
                     }
@@ -627,7 +671,11 @@ impl Dashboard {
                 self.save_exclusions(next)?;
                 if let Some(manager) = &mut self.manager {
                     manager.rule_pane = Some(RulePane::List);
-                    manager.refresh(&self.settings, cx);
+                    if manager.loading.is_some() {
+                        manager.request_refresh();
+                    } else {
+                        manager.refresh(&self.settings, cx);
+                    }
                 }
                 return Ok(());
             }

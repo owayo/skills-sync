@@ -320,6 +320,7 @@
   "rules.remove": "削除",
   "rules.remove_hint": "スキルのファイルは削除されません。ほかの除外条件に当てはまらないスキルは同期対象に戻ります。",
   "rules.save": "変更を保存",
+  "rules.save_wait": "例外を反映するには、一致するスキルの確認後にもう一度保存してください。",
   "rules.target": "検索対象",
   "rules.title": "除外ルール",
   "skills.all": "すべて",

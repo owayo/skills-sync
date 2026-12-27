@@ -40,10 +40,10 @@ impl RuleEditor {
         let changes = cx.subscribe(&input, |screen, field, _: &String, cx| {
             if let Ok(app) = &mut screen.0
                 && let Some(manager) = &mut app.manager
-                && let Some(RulePane::Editor(editor)) = &mut manager.rule_pane
+                && let Some(RulePane::Editor(editor)) = &manager.rule_pane
                 && editor.input == field
             {
-                editor.update_matches(&manager.rows.skills, cx);
+                manager.update_rule_preview(cx);
                 cx.notify();
             }
         });
@@ -55,6 +55,11 @@ impl RuleEditor {
             toggled: BTreeSet::new(),
             _changes: changes,
         }
+    }
+
+    pub(super) fn wait_for_inventory(&mut self) {
+        // 行番号を含む古い結果と実行中の検索だけを破棄し、入力欄と例外の選択は保つ。
+        self.matches = Matches::Inventory;
     }
 
     fn title(target: Target) -> SharedString {
@@ -244,7 +249,7 @@ impl RulePane {
                             .child(label(t!("rules.example"), 14., MUTED)),
                     )
                 } else {
-                    let summary = if manager.loading.is_some() {
+                    let summary = if manager.inventory_pending() {
                         t!("skills.scanning").into_owned()
                     } else {
                         let count = manager.rows.rule_count;
@@ -369,4 +374,62 @@ fn editor_shortcuts_cancel_or_save_only_outside_ime_composition() {
         assert!(RuleEditor::shortcut(key, true).is_none());
     }
     assert!(RuleEditor::shortcut("backspace", false).is_none());
+}
+
+#[test]
+fn rule_navigation_does_not_require_inventory() {
+    let enter = RuleEditor::shortcut("enter", false).unwrap();
+    let escape = RuleEditor::shortcut("escape", false).unwrap();
+    // 初回・再走査のどちらも、一覧の行数や以前の同期報告に依存しない。
+    for action in [
+        Edit::Rules,
+        Edit::OpenRule(Some(0)),
+        Edit::RuleTarget(Target::Name),
+        enter,
+        escape,
+        Edit::OpenRule(None),
+        Edit::SaveRule,
+        Edit::Scope(Scope::All),
+    ] {
+        assert!(action.can_run(true, false, None));
+        assert!(action.can_run(false, false, None));
+        assert!(!action.can_run(true, true, None));
+        assert!(!action.can_run(false, false, Some(Review::Delete)));
+    }
+    for action in [
+        Edit::ToggleException(0),
+        Edit::Toggle(0),
+        Edit::SetExcluded {
+            row: Some(0),
+            excluded: true,
+        },
+        Edit::Open(0, 0),
+        Edit::Preview(0),
+        Edit::ReviewDelete,
+        Edit::Confirm,
+        Edit::RemoveRule,
+    ] {
+        assert!(!action.can_run(true, false, None));
+    }
+    assert!(Edit::Cancel.can_run(false, false, Some(Review::Delete)));
+    assert!(!Edit::Confirm.can_run(true, false, Some(Review::Delete)));
+}
+
+#[test]
+fn saving_exceptions_waits_for_a_fresh_preview_but_plain_rules_can_be_saved() {
+    let mut toggled = BTreeSet::new();
+    assert!(
+        Matches::Inventory
+            .checked_results(&toggled)
+            .unwrap()
+            .is_none()
+    );
+    toggled.insert("review".into());
+    for pending in [Matches::Inventory, Matches::Empty] {
+        let Err(error) = pending.checked_results(&toggled) else {
+            panic!("expected a preview wait message");
+        };
+        assert_eq!(error.to_string(), t!("rules.save_wait"));
+        assert!(toggled.contains("review"));
+    }
 }
