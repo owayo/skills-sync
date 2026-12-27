@@ -210,6 +210,10 @@ impl Exclusions {
         self.rules.iter().position(|rule| rule.matches_name(key))
     }
 
+    pub(crate) fn invisible_path(&self, path: &str) -> bool {
+        self.exclude_invisible && invisible::in_name(path)
+    }
+
     pub fn file_match(
         &self,
         path: &str,

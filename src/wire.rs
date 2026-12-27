@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use snow::{Builder, TransportState};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::File,
     io::{Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
@@ -22,6 +22,9 @@ use crate::{
     model::{Backup, Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
     storage::{marker_name, remove_excluded, seal},
 };
+
+mod inspection;
+pub(crate) use inspection::InspectionCache;
 
 const CHUNK: usize = 60 * 1024;
 const MAX_MESSAGE: usize = 16 << 20;
@@ -61,6 +64,7 @@ pub struct Snapshot {
     pub catalog: Arc<Catalog>,
     pub objects: PathBuf,
     pub(crate) excluded: Exclusions,
+    inspections: Arc<InspectionCache>,
     seen: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
@@ -103,6 +107,7 @@ impl Snapshot {
             catalog,
             objects: engine.objects.clone(),
             excluded,
+            inspections: engine.inspections.clone(),
             seen: Arc::default(),
         })
     }
@@ -279,6 +284,7 @@ impl Connection {
         // 対応する相手からは先に本文を取得し、除外したスキルの補助ファイルは要求しない。
         // 旧版との一括転送でも、検査が終わるまでどのファイルも保存領域へ移さない。
         let staged = tempfile::tempdir_in(&local.objects)?;
+        let mut inspection = local.inspections.begin(&local.excluded, &local.objects);
         for markers_only in [true, false].into_iter().skip(usize::from(!marker_first)) {
             self.fetch(local, &catalog, staged.path(), markers_only)?;
             let mut blocked = BTreeSet::new();
@@ -293,17 +299,12 @@ impl Connection {
                 {
                     continue;
                 }
-                let file = staged.path().join(&blob.hash);
-                let file = if file.try_exists()? {
-                    file
+                let dir = if staged.path().join(&blob.hash).try_exists()? {
+                    staged.path()
                 } else {
-                    local.objects.join(&blob.hash)
+                    &local.objects
                 };
-                if local
-                    .excluded
-                    .file_match(path, File::open(file)?)?
-                    .is_some()
-                {
+                if inspection.blocked(dir, path, blob)? {
                     blocked.insert(skill_key(name));
                 }
             }
@@ -317,7 +318,7 @@ impl Connection {
             if let Some(blob) = &version.value {
                 let file = staged.path().join(&blob.hash);
                 if file.try_exists()? {
-                    fs::rename(file, local.objects.join(&blob.hash))?;
+                    inspection.install(staged.path(), blob)?;
                 }
             }
         }
