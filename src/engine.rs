@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod conflicts;
+mod observations;
 
 pub struct Engine {
     pub data: PathBuf,
@@ -137,8 +138,10 @@ pub fn read_ledger(data: &Path) -> Result<Option<Ledger>> {
     if !file.try_exists()? {
         return Ok(None);
     }
-    let ledger: Ledger = serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
+    let mut ledger: Ledger =
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
     ensure!(valid_hash(&ledger.device), msg("error.device_id"));
+    observations::apply_observations(data, &mut ledger)?;
     Ok(Some(ledger))
 }
 
@@ -193,7 +196,7 @@ fn remove_local(
     let existed = file.try_exists()?;
     let result = request.move_to_trash(|| {
         if next != *ledger {
-            save_json(&file, &next)?;
+            observations::save_ledger(&file, &mut next)?;
             saved = true;
         }
         Ok(())
@@ -201,7 +204,7 @@ fn remove_local(
     if let Err(error) = result {
         if saved {
             if existed {
-                save_json(&file, ledger)?;
+                observations::save_ledger(&file, ledger)?;
             } else {
                 fs::remove_file(file)?;
             }
@@ -276,7 +279,7 @@ impl Engine {
                 .suspended_imports
                 .retain(|root, _| roots.contains(root));
             ledger.bindings = bindings;
-            save_json(&file, &ledger)?;
+            observations::save_ledger(&file, &mut ledger)?;
         }
         scanner.excluded = excluded;
         Ok(Self {
@@ -292,7 +295,7 @@ impl Engine {
         })
     }
 
-    fn commit(&mut self, mut next: Ledger) -> Result<()> {
+    fn commit(&mut self, mut next: Ledger) -> Result<bool> {
         // 古いバックアップを残しつつ、使用中の索引の大きさを制限する。
         let mut files = 0;
         let keep = next
@@ -320,11 +323,12 @@ impl Engine {
                 next.history = Arc::new(pending);
             }
         }
-        if self.ledger != next {
-            save_json(&self.data.join("ledger.json"), &next)?;
-            self.ledger = next;
+        if self.ledger == next {
+            return Ok(false);
         }
-        Ok(())
+        observations::save_ledger(&self.data.join("ledger.json"), &mut next)?;
+        self.ledger = next;
+        Ok(true)
     }
 
     // 承認の対象は選択したスキルに現存するファイルだけ。
@@ -614,7 +618,10 @@ impl Engine {
         // 書き込みの途中で停止しても次のスキャンで復旧できる。
         let mut operation = (!Arc::ptr_eq(&self.ledger.catalog, &next.catalog))
             .then(|| self.scanner.activity.begin());
-        self.commit(next)?;
+        // 保存しなかった世代には前回の差分が残り得る。追記せず台帳全体で確定する。
+        let mut applied = self
+            .commit(next)?
+            .then(|| observations::Applied::new(&self.ledger));
         let mut finished = self.ledger.clone();
         let waiting: BTreeSet<_> = self.ledger.pending().map(|s| s.name.as_str()).collect();
         let mut changed = 0;
@@ -647,7 +654,7 @@ impl Engine {
                     continue;
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());
-                changed += install(
+                let count = install(
                     &scan.paths,
                     &self.objects,
                     name,
@@ -655,9 +662,23 @@ impl Engine {
                     &self.ledger.catalog,
                 )
                 .with_context(|| msg("error.write_pending").with(name))?;
+                changed += count;
+                // 親の置換に伴う子の削除や大文字小文字の変更も、全体保存なら漏れない。
+                if let Some(record) = &mut applied
+                    && (count != 1 || !record.record_install(root, name))
+                {
+                    applied = None;
+                }
             }
         }
-        self.commit(finished)?;
+        if changed > 0 {
+            if let Some(record) = applied {
+                record.save(&self.data)?;
+                self.ledger = finished;
+            } else {
+                self.commit(finished)?;
+            }
+        }
         Ok(changed)
     }
 }

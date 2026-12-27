@@ -187,6 +187,9 @@ pub enum Restore {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ledger {
     pub device: String,
+    // この台帳への反映完了を示す観測差分の識別子。旧形式は差分を持たない。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub observation_generation: String,
     pub catalog: Arc<Catalog>,
     #[serde(default)]
     pub suspended: Arc<Catalog>,
