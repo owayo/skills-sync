@@ -19,6 +19,7 @@ permissions:
 jobs:
   macos:
     env:
+      VERSION: ${{ inputs.version }}
       ARCHIVE: skills-sync-${{ inputs.version }}-aarch64-apple-darwin.tar.gz
       PACKAGE: skills-sync-${{ inputs.version }}-macos-arm64.pkg
     runs-on: macos-latest
@@ -27,6 +28,11 @@ jobs:
         with:
           ref: ${{ inputs.revision }}
           persist-credentials: false
+      # package-macos.sh rebuilds Info.plist from Cargo.toml.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.preview
+        with:
+          name: cargo-release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: skills-sync-${{ inputs.version }}-aarch64-apple-darwin.tar.gz
@@ -40,7 +46,9 @@ jobs:
           cmp LICENSE "app/Skills Sync.app/Contents/Resources/LICENSE"
           sh packaging/package-macos.sh "app/Skills Sync.app/Contents/MacOS/skills-sync" "$PACKAGE"
       - name: Test launch and update with the macOS installer
-        run: bash packaging/verify-macos.sh "$PACKAGE"
+        run: |
+          bash packaging/verify-macos.sh "$PACKAGE"
+          test "$(plutil -extract CFBundleShortVersionString raw '/Applications/Skills Sync.app/Contents/Info.plist')" = "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ env.PACKAGE }}
