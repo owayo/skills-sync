@@ -19,7 +19,11 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+</p>
+
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9PGDCPHHJK89"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Download from the Microsoft Store"></a>
 </p>
 
 <p align="center">
@@ -47,6 +51,8 @@ Edit `~/.claude/skills/review/SKILL.md` in Claude Code on your Mac and the chang
 Skills Sync runs on macOS (Apple Silicon) and Windows x64. To sync across computers, run the app on both computers and make sure they can reach each other directly.
 
 ## Installation
+
+The Windows x64 edition will be available from the [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) after certification.
 
 <!-- standard:install:start -->
 Download the file for your system from **Assets** on the [latest GitHub release](https://github.com/owayo/skills-sync/releases/latest). Open the installer or extract the archive, then launch the app. Each release also includes `SHA256SUMS-<version>.txt` for checking the downloads.

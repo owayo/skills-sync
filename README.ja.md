@@ -19,7 +19,11 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+</p>
+
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9PGDCPHHJK89"><img src="https://get.microsoft.com/images/ja%20dark.svg" alt="Microsoft Store からダウンロード"></a>
 </p>
 
 <p align="center">
@@ -47,6 +51,8 @@ Mac で Claude Code の `~/.claude/skills/review/SKILL.md` を編集すると、
 macOS（Apple Silicon）と Windows x64 に対応しています。複数の PC で同期するには、PC 同士が直接通信でき、両方で Skills Sync が起動している必要があります。
 
 ## インストール
+
+Windows x64 版は、公開後に [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) からもインストールできます。
 
 <!-- standard:install:start -->
 [GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<バージョン>.txt` も添付しています。
