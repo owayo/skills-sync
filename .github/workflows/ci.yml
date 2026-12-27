@@ -21,9 +21,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  quality:
+  metadata:
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  quality:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,17 +45,12 @@ jobs:
         with:
           minimum_release_age: 14d
           cache: false
-      - id: version
-        run: |
-          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: make setup
       - run: make ci
       - run: make test-install
 
   build:
-    needs: quality
+    needs: metadata
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -55,9 +62,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     env:
-      VERSION: ${{ needs.quality.outputs.version }}
-      TAR_GZ: skills-sync-${{ needs.quality.outputs.version }}-${{ matrix.target }}.tar.gz
-      ZIP: skills-sync-${{ needs.quality.outputs.version }}-${{ matrix.target }}.zip
+      VERSION: ${{ needs.metadata.outputs.version }}
+      TAR_GZ: skills-sync-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.tar.gz
+      ZIP: skills-sync-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.zip
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,8 +96,8 @@ jobs:
           if-no-files-found: error
 
   installers:
-    needs: [quality, build]
+    needs: [metadata, quality, build]
     uses: ./.github/workflows/installers.yml
     with:
-      version: ${{ needs.quality.outputs.version }}
+      version: ${{ needs.metadata.outputs.version }}
       revision: ${{ github.sha }}
