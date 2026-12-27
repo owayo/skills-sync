@@ -75,8 +75,49 @@ enum Review {
     Include,
 }
 
+struct RowStatus {
+    matched: Option<RuleMatch>,
+    exception: bool,
+    excluded: bool,
+    visible: bool,
+}
+
+#[derive(Default)]
+struct SelectionCounts {
+    visible: usize,
+    excluded: usize,
+    by_rule: usize,
+    copies: usize,
+    missing: usize,
+}
+
+impl SelectionCounts {
+    fn update(&mut self, row: &RowStatus, copies: usize, selected: bool) {
+        let adjust = |value: &mut usize, n| {
+            if selected {
+                *value += n;
+            } else {
+                *value -= n;
+            }
+        };
+        adjust(&mut self.visible, usize::from(row.visible));
+        adjust(&mut self.excluded, usize::from(row.excluded));
+        adjust(
+            &mut self.by_rule,
+            usize::from(row.excluded && row.matched.is_some()),
+        );
+        adjust(&mut self.copies, copies);
+        adjust(&mut self.missing, usize::from(copies == 0));
+    }
+}
+
 #[derive(Default)]
 struct Rows {
+    classified: Option<(Arc<Vec<Skill>>, Exclusions)>,
+    status: Vec<RowStatus>,
+    excluded_count: usize,
+    rule_count: usize,
+    counts: SelectionCounts,
     skills: Arc<Vec<Skill>>,
     visible: Vec<usize>,
     selected: BTreeSet<usize>,
@@ -128,16 +169,45 @@ impl Rows {
             .checked_sub_months(Months::new(self.inactive_months.into()))
     }
 
+    fn classify(&mut self, rules: &Exclusions) {
+        if self
+            .classified
+            .as_ref()
+            .is_some_and(|(skills, last)| Arc::ptr_eq(skills, &self.skills) && last == rules)
+        {
+            return;
+        }
+        self.status.clear();
+        self.excluded_count = 0;
+        self.rule_count = 0;
+        for skill in self.skills.iter() {
+            let matched = rules.rule_for(&skill.key);
+            let exception = rules.is_exception(&skill.key);
+            let by_rule = !exception && matched.is_some();
+            let excluded = rules.manually_excludes(&skill.key) || by_rule;
+            self.excluded_count += usize::from(excluded);
+            self.rule_count += usize::from(by_rule);
+            self.status.push(RowStatus {
+                matched,
+                exception,
+                excluded,
+                visible: false,
+            });
+        }
+        self.classified = Some((self.skills.clone(), rules.clone()));
+    }
+
     fn filter(&mut self, settings: &Settings) {
+        self.classify(&settings.excluded_skills);
+        self.counts = SelectionCounts::default();
         let cutoff = self.cutoff();
         let hide_excluded = settings.hide_excluded_skills && self.scope != Scope::Excluded;
         self.visible.clear();
         for (i, skill) in self.skills.iter().enumerate() {
+            let row = &mut self.status[i];
             let show = if self.review.is_some() {
-                self.selected.contains(&i)
-                    && (self.review == Some(Review::Delete)
-                        || settings.excluded_skills.contains_key(&skill.key))
-            } else if hide_excluded && settings.excluded_skills.contains_key(&skill.key) {
+                self.selected.contains(&i) && (self.review == Some(Review::Delete) || row.excluded)
+            } else if hide_excluded && row.excluded {
                 // 非表示になった除外項目を後の一括操作に含めない。
                 self.selected.remove(&i);
                 false
@@ -146,14 +216,18 @@ impl Rows {
                     && match self.scope {
                         Scope::All => true,
                         Scope::Selected => self.selected.contains(&i),
-                        Scope::Excluded => settings.excluded_skills.contains_key(&skill.key),
-                        Scope::Exceptions => settings.excluded_skills.is_exception(&skill.key),
+                        Scope::Excluded => row.excluded,
+                        Scope::Exceptions => row.exception,
                     }
                     && cutoff.is_none_or(|date| {
                         last_modified(skill)
                             .is_some_and(|time| DateTime::<Local>::from(time).date_naive() <= date)
                     })
             };
+            row.visible = show;
+            if self.selected.contains(&i) {
+                self.counts.update(row, skill.locations.len(), true);
+            }
             if show {
                 self.visible.push(i);
             }
@@ -171,29 +245,31 @@ impl Rows {
         }
     }
 
+    fn toggle(&mut self, i: usize) {
+        let selected = !self.selected.remove(&i);
+        if selected {
+            self.selected.insert(i);
+        }
+        self.counts
+            .update(&self.status[i], self.skills[i].locations.len(), selected);
+    }
+
     fn select_matches(&mut self, selected: bool) {
-        for &i in &self.visible {
-            if selected {
-                self.selected.insert(i);
-            } else {
-                self.selected.remove(&i);
+        for index in 0..self.visible.len() {
+            let i = self.visible[index];
+            if self.selected.contains(&i) != selected {
+                self.toggle(i);
             }
         }
     }
 
-    fn copies(&self) -> usize {
-        self.selected
-            .iter()
-            .map(|&i| self.skills[i].locations.len())
-            .sum()
+    fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.counts = SelectionCounts::default();
     }
 
     fn can_delete(&self) -> bool {
-        !self.selected.is_empty()
-            && self
-                .selected
-                .iter()
-                .all(|&i| !self.skills[i].locations.is_empty())
+        !self.selected.is_empty() && self.counts.missing == 0
     }
 
     fn exclusions_after(
@@ -428,9 +504,7 @@ impl Dashboard {
             Edit::Sort(order) => rows.order = order,
             Edit::InactiveMonths(months) => rows.inactive_months = months,
             Edit::Toggle(i) => {
-                if !rows.selected.remove(&i) {
-                    rows.selected.insert(i);
-                }
+                rows.toggle(i);
                 if rows.scope != Scope::Selected {
                     return Ok(());
                 }
@@ -442,7 +516,7 @@ impl Dashboard {
                 }
             }
             Edit::ClearSelection => {
-                rows.selected.clear();
+                rows.clear_selection();
                 if rows.scope != Scope::Selected {
                     return Ok(());
                 }
@@ -479,20 +553,16 @@ impl Dashboard {
                     manager.refilter(&self.settings);
                     return Ok(());
                 }
-                let filtered = rows.review.is_some()
-                    || matches!(rows.scope, Scope::Excluded | Scope::Exceptions)
-                    || self.settings.hide_excluded_skills;
                 let leaves_scope = matches!(rows.scope, Scope::Excluded | Scope::Exceptions);
                 self.save_exclusions(next)?;
-                // 通常の変更ではスイッチだけを描き直し、検索条件や並び順、
-                // スクロール位置を保つ。
-                if filtered && let Some(manager) = &mut self.manager {
+                // 除外件数と選択件数も更新し、スクロール位置を保つ。
+                if let Some(manager) = &mut self.manager {
                     manager.rows.review = None;
                     if leaves_scope {
                         if let Some(i) = row {
                             manager.rows.selected.remove(&i);
                         } else {
-                            manager.rows.selected.clear();
+                            manager.rows.clear_selection();
                         }
                     }
                     let top = manager.list.logical_scroll_top();
@@ -638,7 +708,7 @@ impl Dashboard {
             let keys: BTreeSet<_> = rows.selected.iter().map(|&i| &rows.skills[i].key).collect();
             std::sync::Arc::make_mut(&mut self.report.skills)
                 .retain(|(n, _)| !keys.contains(&skill_key(n)));
-            rows.selected.clear();
+            rows.clear_selection();
             rows.scope = Scope::All;
         }
         manager.refresh(&self.settings, cx);
@@ -688,9 +758,10 @@ impl Manager {
         let review = self.rows.review.is_some();
         let adding = self.rows.review == Some(Review::Include);
         let rules = &app.settings.excluded_skills;
-        let excluded = !adding && rules.contains_key(&skill.key);
-        let matched = rules.rule_for(&skill.key);
-        let exception = rules.is_exception(&skill.key) || (adding && matched.is_some());
+        let status = &self.rows.status[i];
+        let excluded = !adding && status.excluded;
+        let matched = status.matched;
+        let exception = status.exception || (adding && matched.is_some());
         let latest = last_modified(skill);
         let title = row()
             .flex_1()
@@ -910,7 +981,7 @@ impl Manager {
                     },
                 );
         }
-        let all = rows.visible.iter().all(|i| rows.selected.contains(i));
+        let all = rows.counts.visible == rows.visible.len();
         let header = row()
             .h(px(40.))
             .px_4()
@@ -1099,16 +1170,12 @@ impl Manager {
                     WHITE,
                 ))
                 .child(label(
-                    counted!("skills.local_locations", rows.copies()),
+                    counted!("skills.local_locations", rows.counts.copies),
                     14.,
                     LIGHT,
                 ));
         }
-        let excluded = rows
-            .skills
-            .iter()
-            .filter(|skill| app.settings.excluded_skills.contains_key(&skill.key))
-            .count();
+        let excluded = rows.excluded_count;
         let (name, count) = if app.settings.hide_excluded_skills {
             (
                 t!("skills.included"),
@@ -1197,18 +1264,6 @@ impl Manager {
         ))
     }
 
-    fn selected_exclusions(&self, app: &Dashboard) -> usize {
-        self.rows
-            .selected
-            .iter()
-            .filter(|&&i| {
-                app.settings
-                    .excluded_skills
-                    .contains_key(&self.rows.skills[i].key)
-            })
-            .count()
-    }
-
     fn review(&self, app: &Dashboard) -> Div {
         if self.rows.review == Some(Review::Include) {
             return stack()
@@ -1216,7 +1271,7 @@ impl Manager {
                 .child(bold(t!("skills.review_title"), 23., INK))
                 .child(label(t!("skills.review_hint"), 13., MUTED));
         }
-        let excluded = self.selected_exclusions(app);
+        let excluded = self.rows.counts.excluded;
         let synced = self.rows.selected.len() - excluded;
         let notice = if synced == 0 || app.settings.key.is_empty() {
             t!("deletion.local").to_string()
@@ -1240,7 +1295,7 @@ impl Manager {
             .child(bold(notice, 13., RED).p_3().rounded_lg().bg(rgb(0xffeee9)))
     }
 
-    fn footer(&self, app: &Dashboard, cx: &Context<Screen>) -> Div {
+    fn footer(&self, cx: &Context<Screen>) -> Div {
         let rows = &self.rows;
         let total = rows.selected.len();
         let footer = row().h(px(44.)).gap_2().flex_shrink_0();
@@ -1292,13 +1347,8 @@ impl Manager {
                     cx,
                 ));
         }
-        let hidden = total
-            - rows
-                .visible
-                .iter()
-                .filter(|i| rows.selected.contains(i))
-                .count();
-        let excluded = self.selected_exclusions(app);
+        let hidden = total - rows.counts.visible;
+        let excluded = self.rows.counts.excluded;
         let mixed = excluded > 0 && excluded < total;
         let ready = self.loading.is_none();
         let selection = stack()
@@ -1321,7 +1371,7 @@ impl Manager {
                     }),
             )
             .when(total > 0, |d| {
-                let copies = rows.copies();
+                let copies = rows.counts.copies;
                 let detail = if hidden > 0 {
                     let locations = counted!("skills.locations", copies);
                     t!("skills.hidden", locations = locations, hidden = hidden).into_owned()
@@ -1368,14 +1418,7 @@ impl Manager {
         }
         let rows = &self.rows;
         let rules = &app.settings.excluded_skills;
-        let exceptions = rows
-            .selected
-            .iter()
-            .filter(|&&i| {
-                let key = &rows.skills[i].key;
-                rules.contains_key(key) && rules.rule_for(key).is_some()
-            })
-            .count();
+        let exceptions = rows.counts.by_rule;
         let text = if exceptions > 0 {
             return label(counted!("skills.bulk_exceptions", exceptions), 13., TEAL);
         } else if !rows.selected.is_empty() && !rows.can_delete() {
@@ -1450,7 +1493,7 @@ impl Manager {
         frame.child(
             content
                 .child(self.items(&app.settings, cx))
-                .child(self.footer(app, cx)),
+                .child(self.footer(cx)),
         )
     }
 }
@@ -1673,13 +1716,14 @@ fn missing_exclusions_can_be_cleared_but_never_sent_for_deletion() {
     }
     rows.select_matches(true);
     assert!(!rows.can_delete());
-    rows.selected.remove(&1);
+    rows.toggle(1);
     assert!(!rows.can_delete());
     let (next, changed) = rows.exclusions_after(&settings.excluded_skills, None, false);
     assert_eq!(changed, 1);
     assert!(next.matches("Review"));
     assert!(!next.matches("missing"));
-    rows.selected = BTreeSet::from([1]);
+    rows.clear_selection();
+    rows.toggle(1);
     assert!(rows.can_delete());
 }
 
@@ -1711,6 +1755,8 @@ fn review_includes_selections_hidden_by_the_current_filter() {
     rows.filter(&settings);
     assert!(rows.visible.is_empty());
     assert!(rows.can_delete());
+    assert_eq!(rows.counts.copies, 2);
+    assert_eq!(rows.counts.visible, 0);
     rows.review = Some(Review::Delete);
     rows.filter(&settings);
     assert_eq!(rows.visible, [0, 1]);
@@ -1720,6 +1766,39 @@ fn review_includes_selections_hidden_by_the_current_filter() {
     rows.filter(&settings);
     rows.select_matches(false);
     assert!(rows.selected.is_empty());
+}
+
+#[test]
+fn selection_counts_follow_visible_and_hidden_rule_matches() {
+    let mut settings = Settings::default();
+    settings
+        .excluded_skills
+        .save_rule(None, Target::Name, "draft")
+        .unwrap();
+    let mut rows = Rows::default();
+    let names = ["alpha", "draft", "other"].map(str::to_string);
+    include_known(Arc::make_mut(&mut rows.skills), names.iter());
+    rows.filter(&settings);
+    assert_eq!((rows.excluded_count, rows.rule_count), (1, 1));
+    rows.toggle(1);
+    assert_eq!(rows.counts.excluded, 1);
+    assert_eq!(rows.counts.by_rule, 1);
+    rows.query = "alpha".into();
+    rows.filter(&settings);
+    assert_eq!(rows.counts.visible, 0);
+    rows.select_matches(true);
+    assert_eq!(rows.counts.visible, 1);
+    assert_eq!(rows.counts.missing, 2);
+    rows.toggle(0);
+    assert_eq!(rows.counts.visible, 0);
+    assert_eq!(rows.counts.missing, 1);
+    settings.excluded_skills.set("draft", false);
+    rows.filter(&settings);
+    assert_eq!((rows.excluded_count, rows.rule_count), (0, 0));
+    assert_eq!(rows.counts.excluded, 0);
+    assert_eq!(rows.counts.by_rule, 0);
+    rows.clear_selection();
+    assert_eq!(rows.counts.missing, 0);
 }
 
 #[test]
