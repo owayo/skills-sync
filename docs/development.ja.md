@@ -70,6 +70,8 @@ sh packaging/bundle-macos.sh target/release/skills-sync
 
 GitHub Actions の 「Desktop builds」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](../packaging/README.md)に検証方法をまとめています。
 
+Desktop builds は Linux で `Cargo.toml` から版を取得します。版が決まると、macOS の品質検査が待機中でも実行中でも、両 OS のビルドを開始できます。そのため、品質検査に失敗する変更でも両 OS のビルド時間を消費することがあります。同じリビジョンで品質検査と両方のビルドが成功した場合だけ、インストーラーを作成します。
+
 ## Microsoft Store 用の MSIX
 
 Windows x64 と Windows SDK が必要です。Git Bash で `make store-check` を実行すると、テスト用の製品情報で MSIX を作って展開し、実行ファイル、版、アイコン、ライセンス、自動起動の設定を検査してから削除します。アプリや証明書はインストールしません。`make ci` に含まれる `make test-store-submit` は、mise で固定した Python とローカルの模擬サーバーを使います。認証情報は不要です。
