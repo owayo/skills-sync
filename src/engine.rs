@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 use std::{
     collections::BTreeSet,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -177,11 +178,39 @@ fn deletion_token(paths: &[&String]) -> Result<String> {
         .to_string())
 }
 
+struct ArchiveWriter {
+    file: tempfile::NamedTempFile,
+    hash: blake3::Hasher,
+}
+
+impl Write for ArchiveWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 fn archive_backups(data: &Path, entries: &[Backup]) -> Result<()> {
     let archive = data.join("archive");
     fs::create_dir_all(&archive)?;
-    let id = blake3::hash(&serde_json::to_vec(entries)?);
-    save_json(&archive.join(format!("{id}.json")), &entries)
+    let mut output = ArchiveWriter {
+        file: tempfile::NamedTempFile::new_in(&archive)?,
+        hash: blake3::Hasher::new(),
+    };
+    {
+        let mut writer = io::BufWriter::new(&mut output);
+        serde_json::to_writer(&mut writer, entries)?;
+        writer.flush()?;
+    }
+    output.file.as_file().sync_all()?;
+    let id = output.hash.finalize();
+    output.file.persist(archive.join(format!("{id}.json")))?;
+    Ok(())
 }
 
 // 除外を削除と誤認しないよう、比較する両方の記録を同時に外す。
@@ -816,5 +845,73 @@ impl Engine {
             }
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+    use crate::model::{Blob, SkillConflict, SkillCopy, Source};
+
+    #[test]
+    fn archive_retry_preserves_history_and_pending_conflicts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path().join("data");
+        let mut engine = Engine::open(&data, &[temp.path().join("root")])?;
+        let mut history: Vec<_> = (0..2049)
+            .map(|when| Backup {
+                path: format!("skill-{when}/SKILL.md"),
+                blob: Blob {
+                    hash: "a".repeat(64),
+                    size: 1,
+                    executable: false,
+                },
+                when,
+                conflict: false,
+                reason: None,
+                merged: false,
+                skill: None,
+            })
+            .collect();
+        let first = &mut history[0];
+        first.conflict = true;
+        first.skill = Some(Arc::new(SkillConflict {
+            id: "b".repeat(64),
+            name: "skill-0".into(),
+            copies: vec![SkillCopy {
+                source: Source::Synced,
+                files: [(first.path.clone(), first.blob.clone())].into(),
+                modified: Default::default(),
+            }],
+            selected: None,
+            pending: Some(Catalog::new()),
+        }));
+
+        let mut next = engine.ledger.clone();
+        next.history = Arc::new(history[..2048].to_vec());
+        engine.commit(next.clone())?;
+        let previous = engine.ledger.clone();
+        next.history = Arc::new(history);
+
+        // 従来の JSON とファイル名を求め、永続化する段階で失敗させる。
+        let archive = data.join("archive");
+        let expected = serde_json::to_vec(&next.history[1..1025])?;
+        let path = archive.join(format!("{}.json", blake3::hash(&expected)));
+        fs::create_dir_all(&path)?;
+        assert!(engine.commit(next.clone()).is_err());
+        assert!(engine.ledger == previous);
+        assert!(read_ledger(&data)? == Some(previous));
+        assert_eq!(fs::read_dir(&archive)?.count(), 1);
+
+        fs::rename(&path, data.join("blocked"))?;
+        engine.commit(next.clone())?;
+        engine.commit(next.clone())?;
+        assert_eq!(fs::read_dir(&archive)?.count(), 1);
+        assert_eq!(fs::read(path)?, expected);
+        let saved = read_ledger(&data)?.unwrap();
+        assert!(saved == engine.ledger);
+        assert_eq!(saved.history[0], next.history[0]);
+        assert_eq!(saved.history[1..], next.history[1025..]);
+        Ok(())
     }
 }
