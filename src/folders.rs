@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{runtime::Layout, storage::check_root};
 
+#[derive(Clone)]
 pub struct Folders {
     pub candidates: Vec<PathBuf>,
     pub selected: Vec<PathBuf>,

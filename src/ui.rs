@@ -5,7 +5,7 @@ use gpui::{
     rgb,
 };
 use rust_i18n::t;
-use std::{fs::File, net::Ipv4Addr};
+use std::{fs::File, net::Ipv4Addr, path::PathBuf, rc::Rc};
 
 use crate::{
     folders::{self, Folders},
@@ -99,13 +99,51 @@ enum Action {
     Open(usize),
 }
 
+#[derive(Default)]
+struct FolderEditor {
+    choices: Option<Folders>,
+    pending: Option<Rc<()>>,
+    task: Option<gpui::Task<()>>,
+}
+
+enum FolderUpdate {
+    Choices(Folders),
+    Apply(Vec<PathBuf>),
+}
+
+impl FolderEditor {
+    fn editable(&mut self) -> Option<&mut Folders> {
+        self.choices.as_mut().filter(|_| self.pending.is_none())
+    }
+
+    fn begin(&mut self) -> Option<Rc<()>> {
+        if self.pending.is_some() {
+            return None;
+        }
+        Some(self.pending.insert(Rc::new(())).clone())
+    }
+
+    // 同じ選択で開き直しても、閉じた画面の結果は採用しない。
+    fn finish(&mut self, request: &Rc<()>) -> bool {
+        if self
+            .pending
+            .take_if(|active| Rc::ptr_eq(active, request))
+            .is_none()
+        {
+            return false;
+        }
+        self.task = None;
+        true
+    }
+}
+
 struct Dashboard {
     _lock: File,
     layout: Layout,
     settings: Settings,
     login_issue: Option<LoginIssue>,
     proposed: Option<Settings>,
-    draft: Option<Folders>,
+    draft: Option<FolderEditor>,
     manager: Option<Box<management::Manager>>,
     worker: Worker,
     report: Report,
@@ -275,6 +313,54 @@ impl Dashboard {
         Ok(())
     }
 
+    fn check_folders(
+        &mut self,
+        cx: &mut Context<Screen>,
+        work: impl Future<Output = Result<FolderUpdate>> + Send + 'static,
+    ) {
+        let Some(editor) = &mut self.draft else {
+            return;
+        };
+        let Some(request) = editor.begin() else {
+            return;
+        };
+        let check = cx.background_spawn(work);
+        editor.task = Some(cx.spawn(async move |this, cx| {
+            let result = check.await;
+            let _ = this.update(cx, |screen, cx| {
+                if let Ok(app) = &mut screen.0
+                    && let Some(editor) = &mut app.draft
+                    && editor.finish(&request)
+                {
+                    match result {
+                        Ok(FolderUpdate::Choices(choices)) => editor.choices = Some(choices),
+                        Ok(FolderUpdate::Apply(folders)) => {
+                            // 検証中にトレイから変更された設定も引き継ぐ。
+                            if !app.settings.configured() {
+                                app.settings.folders = folders;
+                                app.draft = None;
+                            } else if let Err(error) = app.configure(Settings {
+                                folders,
+                                ..app.settings.clone()
+                            }) {
+                                app.failure = Some(format!("{error:#}"));
+                            } else {
+                                app.draft = None;
+                            }
+                        }
+                        Err(error) => {
+                            if editor.choices.is_none() {
+                                app.draft = None;
+                            }
+                            app.failure = Some(format!("{error:#}"));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn handle(
         &mut self,
         action: Action,
@@ -352,67 +438,66 @@ impl Dashboard {
                 self.settings = next;
             }
             Action::EditFolders => {
-                self.proposed = None;
-                self.draft = Some(Folders::new(&self.layout, &self.settings.folders)?);
+                if self.draft.is_none() {
+                    self.proposed = None;
+                    self.draft = Some(FolderEditor::default());
+                    let layout = self.layout.clone();
+                    let selected = self.settings.folders.clone();
+                    self.check_folders(cx, async move {
+                        Folders::new(&layout, &selected).map(FolderUpdate::Choices)
+                    });
+                }
             }
             Action::CloseFolders => self.draft = None,
             Action::Select(i) => {
-                if let Some(draft) = &mut self.draft {
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
                     draft.toggle(i);
                 }
             }
             Action::ApplyFolders => {
-                if let Some(draft) = &self.draft {
-                    let folders = draft.checked(&self.layout.data)?;
-                    if !self.settings.configured() {
-                        self.settings.folders = folders;
-                    } else {
-                        self.configure(Settings {
-                            folders,
-                            ..self.settings.clone()
-                        })?;
-                    }
-                    self.draft = None;
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let draft = draft.clone();
+                    let data = self.layout.data.clone();
+                    self.check_folders(
+                        cx,
+                        async move { draft.checked(&data).map(FolderUpdate::Apply) },
+                    );
                 }
             }
             Action::Paste => {
-                let text = clipboard(cx);
-                let path = std::path::Path::new(text.trim().trim_matches('"'));
-                let absolute = match path.strip_prefix("~") {
-                    Ok(relative) => self.layout.home.join(relative),
-                    Err(_) => path.to_owned(),
-                };
-                if let Some(draft) = &mut self.draft {
-                    draft.add(absolute)?;
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let mut draft = draft.clone();
+                    let text = clipboard(cx);
+                    let path = std::path::Path::new(text.trim().trim_matches('"'));
+                    let absolute = match path.strip_prefix("~") {
+                        Ok(relative) => self.layout.home.join(relative),
+                        Err(_) => path.to_owned(),
+                    };
+                    self.check_folders(cx, async move {
+                        draft.add(absolute)?;
+                        Ok(FolderUpdate::Choices(draft))
+                    });
                 }
             }
             Action::Pick => {
-                let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: true,
-                    prompt: Some(t!("folders.picker").into()),
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = prompt.await;
-                    let _ = this.update(cx, |screen, cx| {
-                        if let Ok(app) = &mut screen.0
-                            && let Some(draft) = &mut app.draft
-                        {
-                            app.failure = match result {
-                                Ok(Ok(Some(paths))) => paths
-                                    .into_iter()
-                                    .try_for_each(|p| draft.add(p))
-                                    .err()
-                                    .map(|e| e.to_string()),
-                                Ok(Ok(None)) => None,
-                                _ => Some(t!("error.picker").into()),
-                            };
-                            cx.notify();
-                        }
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let mut draft = draft.clone();
+                    let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: true,
+                        prompt: Some(t!("folders.picker").into()),
                     });
-                })
-                .detach();
+                    self.check_folders(cx, async move {
+                        let Ok(Ok(paths)) = prompt.await else {
+                            anyhow::bail!(t!("error.picker"));
+                        };
+                        for path in paths.unwrap_or_default() {
+                            draft.add(path)?;
+                        }
+                        Ok(FolderUpdate::Choices(draft))
+                    });
+                }
             }
             Action::Offset(offset) => self.offset = offset,
             Action::Compare(backup) => self.history.compare(backup, &self.report, &self.layout, cx),
@@ -624,10 +709,21 @@ impl Dashboard {
         )
     }
 
-    fn edit_folders(&self, draft: &Folders, cx: &Context<Screen>) -> Div {
-        let mut list = card()
-            .child(bold(t!("folders.title"), 19., INK))
-            .child(label(t!("folders.description"), 13., MUTED));
+    fn edit_folders(&self, editor: &FolderEditor, cx: &Context<Screen>) -> Div {
+        let cancel = button(
+            t!("common.cancel"),
+            "history",
+            false,
+            Action::CloseFolders,
+            cx,
+        );
+        let mut list = card().child(bold(t!("folders.title"), 19., INK));
+        let Some(draft) = editor.choices.as_ref().filter(|_| editor.pending.is_none()) else {
+            return list
+                .child(label(t!("folders.checking"), 14., MUTED))
+                .child(row().child(cancel));
+        };
+        list = list.child(label(t!("folders.description"), 13., MUTED));
         for (i, path) in draft.candidates.iter().enumerate() {
             let selected = draft.selected.contains(path);
             let entry = row()
@@ -666,13 +762,7 @@ impl Dashboard {
                         Action::ApplyFolders,
                         cx,
                     ))
-                    .child(button(
-                        t!("common.cancel"),
-                        "history",
-                        false,
-                        Action::CloseFolders,
-                        cx,
-                    )),
+                    .child(cancel),
             )
     }
 
@@ -1321,4 +1411,32 @@ fn disabling_invisible_exclusion_requires_a_separate_confirmation() {
 fn confirmation_buttons_can_be_built_without_reapplying_hover_styles() {
     let _ = warning_button(t!("invisible.disable"), "filter");
     let _ = warning_button(t!("rules.remove"), "trash");
+}
+
+#[test]
+fn cancelled_folder_checks_cannot_update_a_reopened_editor() {
+    let choices = || Folders {
+        candidates: vec!["Work".into()],
+        selected: vec!["Work".into()],
+    };
+    let mut first = FolderEditor {
+        choices: Some(choices()),
+        ..Default::default()
+    };
+    let cancelled = first.begin().unwrap();
+    assert!(first.begin().is_none());
+    assert!(first.editable().is_none());
+    drop(first);
+
+    let mut reopened = FolderEditor {
+        choices: Some(choices()),
+        ..Default::default()
+    };
+    let active = reopened.begin().unwrap();
+    assert!(!reopened.finish(&cancelled));
+    assert!(reopened.editable().is_none());
+    assert!(reopened.finish(&active));
+    reopened.editable().unwrap().toggle(0);
+    assert!(!reopened.finish(&active));
+    assert!(reopened.editable().unwrap().selected.is_empty());
 }

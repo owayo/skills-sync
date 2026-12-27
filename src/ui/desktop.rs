@@ -81,14 +81,23 @@ pub fn launch(init: Result<Session>, login: bool) {
         let resident = tray.is_some();
         let on_close = screen.downgrade();
         cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() {
+            let windows = cx.windows();
+            let last = windows.is_empty();
+            // プレビューが残っていても、メイン画面を閉じたら検証結果は破棄する。
+            if !windows
+                .into_iter()
+                .any(|window| window.downcast::<Screen>().is_some())
+            {
                 let _ = on_close.update(cx, |screen, _| {
-                    if let Ok(app) = &mut screen.0
-                        && app.manager.take().is_some()
-                    {
-                        app.page = Page::Overview;
+                    if let Ok(app) = &mut screen.0 {
+                        app.draft = None;
+                        if last && app.manager.take().is_some() {
+                            app.page = Page::Overview;
+                        }
                     }
                 });
+            }
+            if last {
                 if resident {
                     cx.request_windowing(WindowingRequest::Headless).detach();
                 } else {
