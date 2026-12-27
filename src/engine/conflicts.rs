@@ -62,7 +62,8 @@ impl Engine {
     fn overwrite_risk(&self, path: &str, after: &Version) -> Option<ReviewReason> {
         let before = self.ledger.catalog.get(path)?;
         let (old, new) = (before.value.as_ref()?, after.value.as_ref()?);
-        if text::equivalent(&self.objects, Some(old), Some(new)) {
+        let matches = text::equivalent_to(&self.objects, new);
+        if matches(old) {
             return None;
         }
         if before
@@ -75,7 +76,6 @@ impl Engine {
         if marker_name(path).is_some() && old.size >= 256 && new.size <= old.size / 2 {
             return Some(ReviewReason::Shorter);
         }
-        let matches = |blob: &Blob| text::equivalent(&self.objects, Some(blob), Some(new));
         self.ledger
             .history
             .iter()
@@ -86,7 +86,7 @@ impl Engine {
                         event
                             .copies
                             .iter()
-                            .any(|copy| copy.files.get(path).is_some_and(matches))
+                            .any(|copy| copy.files.get(path).is_some_and(&matches))
                     })
             })
             .then_some(ReviewReason::Previous)
@@ -410,4 +410,39 @@ impl Engine {
         history.push(entry);
         Ok(())
     }
+}
+
+#[test]
+fn overwrite_checks_the_new_text_only_once_across_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut engine = Engine::open(&temp.path().join("data"), &[temp.path().join("root")]).unwrap();
+    let path = "review/SKILL.md";
+    let store = |text: &str| {
+        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        fs::write(engine.objects.join(&hash), text).unwrap();
+        Blob {
+            hash,
+            size: text.len() as u64,
+            executable: false,
+        }
+    };
+    for i in 0..=8 {
+        let edit = Version::edit(
+            engine.ledger.catalog.get(path),
+            "local",
+            Some(store(&format!("version {i}\n"))),
+            Some(path),
+        )
+        .unwrap();
+        engine
+            .ledger
+            .merge(path, edit, &engine.objects, &Exclusions::default())
+            .unwrap();
+    }
+    assert_eq!(engine.ledger.history.len(), 8);
+    let after = Version::edit(None, "local", Some(store("version 9\n")), None).unwrap();
+    text::DIGEST_READS.set(0);
+    assert_eq!(engine.overwrite_risk(path, &after), None);
+    // 履歴 8 件と現行版、新版を 1 回ずつ。
+    assert_eq!(text::DIGEST_READS.get(), 10);
 }

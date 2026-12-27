@@ -20,6 +20,11 @@ pub fn eligible(path: &str) -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DIGEST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // CRLF だけを正規化しながら UTF-8 と元の内容を検証する。
 // 改行のない大きなバイナリでもメモリ使用量を一定範囲に収める。
 fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
@@ -29,6 +34,8 @@ fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
     let mut file = File::open(objects.join(&blob.hash))
         .ok()?
         .take(blob.size + 1);
+    #[cfg(test)]
+    DIGEST_READS.set(DIGEST_READS.get() + 1);
     let mut original = blake3::Hasher::new();
     let mut normalized = blake3::Hasher::new();
     let mut buffer = [0; 32768];
@@ -61,16 +68,24 @@ fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
         .then(|| normalized.finalize())
 }
 
-pub fn equivalent(objects: &Path, a: Option<&Blob>, b: Option<&Blob>) -> bool {
-    if a == b {
-        return true;
+// 同じ版を履歴の各候補と比べる間だけ、検証済みのダイジェストを使い回す。
+// サイズや実行属性だけで判定できる場合はどちらのファイルも開かない。
+pub fn equivalent_to(objects: &Path, target: &Blob) -> impl Fn(&Blob) -> bool {
+    let digest = std::cell::LazyCell::new(move || text_digest(objects, target));
+    move |other| {
+        target == other
+            || (target.executable == other.executable
+                && target.size.max(other.size) <= target.size.min(other.size).saturating_mul(2)
+                && digest.is_some_and(|hash| text_digest(objects, other) == Some(hash)))
     }
-    let (Some(a), Some(b)) = (a, b) else {
-        return false;
-    };
-    a.executable == b.executable
-        && a.size.max(b.size) <= a.size.min(b.size).saturating_mul(2)
-        && text_digest(objects, a).is_some_and(|hash| text_digest(objects, b) == Some(hash))
+}
+
+pub fn equivalent(objects: &Path, a: Option<&Blob>, b: Option<&Blob>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => equivalent_to(objects, a)(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 pub fn read(objects: &Path, blob: &Blob) -> Option<String> {
