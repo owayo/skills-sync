@@ -7,11 +7,11 @@ rest back unchanged. It never changes or deletes a submission that it did not cr
 
 import argparse
 import http.client
-import io
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.error
@@ -218,11 +218,23 @@ def revise(submission, package, identity, listings):
 
 
 def upload(url, package):
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.write(package, package.name)
     try:
-        request("PUT", url, archive.getvalue(), {"x-ms-blob-type": "BlockBlob"})
+        with tempfile.TemporaryFile() as archive:
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.write(package, package.name)
+            # The ZIP directory is complete only after the bundle closes. Give urllib
+            # the final length so it streams the file without chunked encoding.
+            headers = {
+                "x-ms-blob-type": "BlockBlob",
+                "Content-Length": str(archive.tell()),
+            }
+            archive.seek(0)
+            blocks = iter(lambda: archive.read(128 * 1024), b"")
+            request("PUT", url, blocks, headers)
+    except OSError as error:
+        raise StoreError(
+            f"Could not upload the package: ZIP file error ({type(error).__name__})"
+        ) from None
     except StoreError as error:
         raise StoreError(f"Could not upload the package: {error}") from None
 

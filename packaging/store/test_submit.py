@@ -130,6 +130,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         store.calls.append((self.command, path))
         if path == "/upload":
+            assert self.command == "PUT"
+            assert "Transfer-Encoding" not in self.headers
+            assert len(body) == int(self.headers["Content-Length"]) > 0
             assert query == "sig=upload-signature%2B1", query
             assert self.headers["x-ms-blob-type"] == "BlockBlob"
         elif path.startswith(APP):
@@ -350,6 +353,43 @@ class SubmitTest(unittest.TestCase):
                 self.assertIn("Deleted the unfinished draft 2", log)
                 self.assertIsNone(self.store.draft)
                 self.assertEqual(self.store.count("POST", "/submissions/2/commit"), 0)
+
+    def test_large_upload_closes_its_archive_on_interruption(self):
+        with (
+            zipfile.ZipFile(self.package, "a") as msix,
+            msix.open("app.exe", "w") as app,
+        ):
+            for _ in range(128):
+                app.write(bytes(65536))
+        archive = tempfile.TemporaryFile()
+        self.addCleanup(archive.close)
+
+        def interrupt(method, url, data, headers):
+            self.assertEqual(archive.tell(), 0)
+            size = os.fstat(archive.fileno()).st_size
+            self.assertGreater(size, self.package.stat().st_size)
+            self.assertEqual(headers["Content-Length"], str(size))
+            first = next(data)
+            self.assertTrue(first.startswith(b"PK"))
+            self.assertEqual(len(first), 128 * 1024)
+            self.assertEqual(archive.tell(), len(first))
+            raise submit.StoreError("interrupted")
+
+        with (
+            mock.patch.object(tempfile, "TemporaryFile", return_value=archive),
+            mock.patch.object(submit, "request", side_effect=interrupt),
+            self.assertRaisesRegex(submit.StoreError, "Could not upload the package"),
+        ):
+            submit.upload(self.store.url + "/upload", self.package)
+        self.assertTrue(archive.closed)
+
+    def test_disk_failure_discards_the_new_draft(self):
+        with mock.patch.object(tempfile, "TemporaryFile", side_effect=OSError("full")):
+            code, log = self.run_submit()
+        self.assertEqual(code, 1)
+        self.assertIn("Could not upload the package", log)
+        self.assertIsNone(self.store.draft)
+        self.assertEqual(self.store.count("POST", "/submissions/2/commit"), 0)
 
     def test_a_broken_upload_does_not_reveal_its_address(self):
         self.store.drop.add("/upload")
