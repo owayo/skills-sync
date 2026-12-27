@@ -186,11 +186,27 @@ pub fn discover_skills(root: &Path) -> Result<Vec<String>> {
 }
 
 fn skill_directories(root: &Path) -> Result<Vec<PathBuf>> {
-    directories(root, &[])
+    directories(root, &[], None)
+}
+
+// 通知のキーは正規化済み。ディスクや台帳に残る元の表記も同じ規則で比較する。
+pub fn selected_skill(only: Option<&BTreeSet<String>>, path: &str) -> bool {
+    only.is_none_or(|keys| {
+        let name = path.split('/').next().unwrap();
+        if name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()) {
+            keys.contains(name)
+        } else {
+            keys.contains(&skill_key(name))
+        }
+    })
 }
 
 // SKILL.md が消えている間も同期が追跡するファイルだけは検査する。
-fn directories(root: &Path, previous: &[&Tree]) -> Result<Vec<PathBuf>> {
+fn directories(
+    root: &Path,
+    previous: &[&Tree],
+    only: Option<&BTreeSet<String>>,
+) -> Result<Vec<PathBuf>> {
     check_root(root)?;
     if !root.try_exists()? {
         return Ok(Vec::new());
@@ -203,7 +219,7 @@ fn directories(root: &Path, previous: &[&Tree]) -> Result<Vec<PathBuf>> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if ignored(&name, true) {
+        if ignored(&name, true) || !selected_skill(only, &name) {
             continue;
         }
         let path = entry.path();
@@ -246,6 +262,10 @@ impl BodyCache {
         let mut pending = vec![(dir.to_owned(), name)];
         let mut matched = None;
         while let Some((folder, prefix)) = pending.pop() {
+            ensure!(
+                !linked(&folder.symlink_metadata()?),
+                msg("error.link_changed")
+            );
             for entry in fs::read_dir(folder)? {
                 let entry = entry?;
                 let name: String = entry.file_name().to_string_lossy().nfc().collect();
@@ -306,7 +326,24 @@ impl BodyCache {
         excluded: &mut Exclusions,
         prior: Option<(&Ledger, &Path)>,
     ) -> Result<()> {
-        excluded.body_hits = Default::default();
+        self.resolve_rules_for(roots, excluded, prior, None)
+    }
+
+    pub fn resolve_rules_for(
+        &mut self,
+        roots: &[PathBuf],
+        excluded: &mut Exclusions,
+        prior: Option<(&Ledger, &Path)>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        if let Some(keys) = only {
+            if keys.iter().any(|key| excluded.body_hits.contains_key(key)) {
+                std::sync::Arc::make_mut(&mut excluded.body_hits)
+                    .retain(|key, _| !keys.contains(key));
+            }
+        } else {
+            excluded.body_hits = Default::default();
+        }
         if !excluded.has_body_rules() {
             return Ok(());
         }
@@ -326,7 +363,7 @@ impl BodyCache {
                 .flatten()
                 .map(AsRef::as_ref)
                 .collect();
-            for dir in directories(root, &previous)? {
+            for dir in directories(root, &previous, only)? {
                 let key = skill_key(&dir.file_name().unwrap().to_string_lossy());
                 if hits.get(&key) == Some(&RuleMatch::Invisible)
                     || (prior.is_some() && excluded.manually_excludes(&key))
@@ -347,7 +384,10 @@ impl BodyCache {
             // ローカル削除で本文を退避した場合、台帳の旧版は削除時の本文と異なる。
             // 実体が戻ったら再びその本文で判定する。ルール番号は並べ替えで変わり得る。
             for (key, rule) in ledger.removed_by_rule.iter() {
-                if local_skills.contains(key) || excluded.is_exception(key) {
+                if only.is_some_and(|keys| !keys.contains(key))
+                    || local_skills.contains(key)
+                    || excluded.is_exception(key)
+                {
                     continue;
                 }
                 let hit = match rule {
@@ -368,6 +408,9 @@ impl BodyCache {
                 let (Some((name, _)), Some(blob)) = (path.split_once('/'), &version.value) else {
                     continue;
                 };
+                if !selected_skill(only, name) {
+                    continue;
+                }
                 let key = skill_key(name);
                 // SKILL.md だけが手元にあり、補助ファイルを台帳から戻す場合も検査する。
                 if (!excluded.exclude_invisible && marker_name(path).is_none())
@@ -385,8 +428,25 @@ impl BodyCache {
                 }
             }
         }
-        self.0 = next;
-        excluded.body_hits = hits.into();
+        if only.is_some() {
+            // 本文検査後の変更検出に使うため、対象スキルの古い検査結果は消す。
+            self.0.retain(|path, _| {
+                !roots.iter().any(|root| {
+                    path.strip_prefix(root)
+                        .ok()
+                        .and_then(|relative| relative.iter().next())
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| selected_skill(only, name))
+                })
+            });
+            self.0.extend(next);
+            if !hits.is_empty() {
+                std::sync::Arc::make_mut(&mut excluded.body_hits).extend(hits);
+            }
+        } else {
+            self.0 = next;
+            excluded.body_hits = hits.into();
+        }
         Ok(())
     }
 }
@@ -494,6 +554,7 @@ pub struct Scanner {
     pub bodies: BodyCache,
     cache: BTreeMap<PathBuf, (SystemTime, Blob)>,
     line_endings: BTreeMap<Blob, Blob>,
+    skipped_by_root: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 pub struct Scan {
@@ -540,12 +601,24 @@ impl Scanner {
         true
     }
 
+    #[cfg(test)]
     pub fn scan(
         &mut self,
         root: &Path,
         objects: &Path,
         catalog: &Catalog,
         previous: &Tree,
+    ) -> Result<Scan> {
+        self.scan_for(root, objects, catalog, previous, None)
+    }
+
+    pub fn scan_for(
+        &mut self,
+        root: &Path,
+        objects: &Path,
+        catalog: &Catalog,
+        previous: &Tree,
+        only: Option<&BTreeSet<String>>,
     ) -> Result<Scan> {
         ensure!(root.canonicalize()? == root, msg("error.link_changed"));
         let mut scan = Scan {
@@ -556,6 +629,7 @@ impl Scanner {
         };
         let mut pending = vec![(root.to_owned(), String::new(), false)];
         while let Some((dir, prefix, tracked_only)) = pending.pop() {
+            ensure!(!linked(&dir.symlink_metadata()?), msg("error.link_changed"));
             let mut names = BTreeSet::new();
             for item in fs::read_dir(&dir)? {
                 let item = item?;
@@ -565,7 +639,8 @@ impl Scanner {
                     .map_err(|_| anyhow::anyhow!(msg("error.filename")))?;
                 let name: String = actual.nfc().collect();
                 if ignored(&name, prefix.is_empty())
-                    || prefix.is_empty() && self.excluded.matches(&name)
+                    || prefix.is_empty()
+                        && (!selected_skill(only, &name) || self.excluded.matches(&name))
                 {
                     continue;
                 }
@@ -651,6 +726,14 @@ impl Scanner {
                 );
             }
         }
+        if let Some(keys) = only
+            && let Some(previous) = self.skipped_by_root.get(root)
+        {
+            scan.skipped
+                .extend(previous.iter().filter(|key| !keys.contains(*key)).cloned());
+        }
+        self.skipped_by_root
+            .insert(root.to_owned(), scan.skipped.clone());
         Ok(scan)
     }
 

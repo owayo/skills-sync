@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env, fs,
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -187,6 +187,18 @@ impl Default for Settings {
 impl Settings {
     pub fn configured(&self) -> bool {
         self.local_only || !self.key.is_empty()
+    }
+
+    // 本文の一致は走査結果。画面と同期で検査するコピーが異なる。
+    fn can_keep_worker(&self, next: &Self) -> bool {
+        let mut rules = next.excluded_skills.clone();
+        rules.body_hits = self.excluded_skills.body_hits.clone();
+        self.enabled
+            && next.enabled
+            && self.key == next.key
+            && self.local_only == next.local_only
+            && self.folders == next.folders
+            && self.excluded_skills == rules
     }
 
     fn network_key(&self) -> Result<Option<[u8; 32]>> {
@@ -388,14 +400,16 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
-        let (sender, _) = self.channel.as_ref().context(msg("error.stopped"))?;
+        let (sender, thread) = self.channel.as_ref().context(msg("error.stopped"))?;
         sender.send(command)?;
+        thread.thread().unpark();
         Ok(())
     }
 
     pub fn stop(&mut self) {
         if let Some((sender, thread)) = self.channel.take() {
             drop(sender);
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -422,6 +436,76 @@ fn publish(
     Ok(())
 }
 
+// 通知の個数にかかわらず、未処理のスキル集合を一つだけ持つ。
+#[derive(Default)]
+struct Changes {
+    keys: BTreeSet<String>,
+    all: bool,
+}
+
+impl Changes {
+    fn merge(&mut self, other: Self) {
+        if self.all {
+            return;
+        }
+        self.keys.extend(other.keys);
+        if other.all || self.keys.len() > 256 {
+            self.keys.clear();
+            self.all = true;
+        }
+    }
+
+    fn event(
+        roots: &[PathBuf],
+        excluded: &Exclusions,
+        event: notify::Result<notify::Event>,
+    ) -> Self {
+        let full = || Self {
+            all: true,
+            ..Default::default()
+        };
+        let Ok(event) = event else { return full() };
+        if event.need_rescan() {
+            return full();
+        }
+        let mut changes = Self::default();
+        if event.kind.is_access() {
+            return changes;
+        }
+        // 移動元・移動先の片方しか分からない改名は全件確認で回収する。
+        if event.paths.is_empty()
+            || (matches!(
+                event.kind,
+                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            ) && event.paths.len() < 2)
+        {
+            return full();
+        }
+        for path in event.paths {
+            if !watched_path(roots, &path, excluded) {
+                continue;
+            }
+            let Some(name) = roots
+                .iter()
+                .find_map(|root| path.strip_prefix(root).ok())
+                .and_then(|p| p.iter().next())
+                .and_then(|s| s.to_str())
+            else {
+                return full();
+            };
+            changes.keys.insert(crate::model::skill_key(name));
+            if changes.keys.len() > 256 {
+                return full();
+            }
+        }
+        changes
+    }
+
+    fn pending(&self) -> bool {
+        self.all || !self.keys.is_empty()
+    }
+}
+
 fn run(
     layout: &Layout,
     settings: &Settings,
@@ -437,7 +521,9 @@ fn run(
     )?;
     engine.scanner.activity = activity.clone();
     engine.conflict_mode = settings.conflict_mode;
-    let (tx, events) = mpsc::sync_channel(1);
+    let events = Arc::new(Mutex::new(Changes::default()));
+    let notifications = events.clone();
+    let worker = thread::current();
     // 連続する通知は一度のスキャンにまとめる。通知の欠落や再帰監視に
     // 対応しないボリュームを考慮し、定期スキャンも続ける。
     let roots = engine.roots.clone();
@@ -445,21 +531,15 @@ fn run(
     // SKILL.md の編集により、除外中のスキルが再び対象になることがある。
     excluded.body_hits = Default::default();
     let _watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // 名前変更ではスキルが監視対象の内外を移動し得る。
-        let changed = match event {
-            Err(_) => true,
-            Ok(event) if event.need_rescan() => true,
-            Ok(event) => {
-                !event.kind.is_access()
-                    && (event.paths.is_empty()
-                        || event
-                            .paths
-                            .iter()
-                            .any(|p| watched_path(&roots, p, &excluded)))
+        let change = Changes::event(&roots, &excluded, event);
+        if change.pending() {
+            let mut pending = notifications.lock().unwrap();
+            let wake = !pending.pending();
+            pending.merge(change);
+            drop(pending);
+            if wake {
+                worker.unpark();
             }
-        };
-        if changed {
-            let _ = tx.try_send(());
         }
     })
     .and_then(|mut watcher| {
@@ -474,7 +554,7 @@ fn run(
         settings,
         engine,
         network_key,
-        || poll_input(commands, &events),
+        |wait| poll_input(commands, &events, wait),
         Instant::now,
         |report| {
             *output.lock().unwrap() = Some(report.clone());
@@ -484,10 +564,26 @@ fn run(
 
 fn poll_input(
     commands: &Receiver<Command>,
-    events: &Receiver<()>,
-) -> (Result<Command, mpsc::RecvTimeoutError>, bool) {
-    let command = commands.recv_timeout(Duration::from_millis(100));
-    (command, events.try_recv().is_ok())
+    events: &Mutex<Changes>,
+    wait: Duration,
+) -> (Result<Command, mpsc::RecvTimeoutError>, Changes) {
+    // unpark は待機直前に届いても次の park を解除する。先に届いた依頼も取りこぼさない。
+    let read = || {
+        (
+            commands.recv_timeout(Duration::ZERO),
+            std::mem::take(&mut *events.lock().unwrap()),
+        )
+    };
+    let input = read();
+    if !wait.is_zero()
+        && matches!(input.0, Err(mpsc::RecvTimeoutError::Timeout))
+        && !input.1.pending()
+    {
+        thread::park_timeout(wait);
+        read()
+    } else {
+        input
+    }
 }
 
 pub(crate) fn reconcile_updates(
@@ -519,7 +615,7 @@ fn sync_loop(
     settings: &Settings,
     mut engine: Engine,
     network_key: Option<[u8; 32]>,
-    mut poll: impl FnMut() -> (Result<Command, mpsc::RecvTimeoutError>, bool),
+    mut poll: impl FnMut(Duration) -> (Result<Command, mpsc::RecvTimeoutError>, Changes),
     clock: impl Fn() -> Instant,
     mut notify: impl FnMut(&Report),
 ) -> Settings {
@@ -533,8 +629,12 @@ fn sync_loop(
         ..Default::default()
     };
     let mut network: Option<Network> = None;
+    let mut manual = settings.manual;
     let mut pending = BTreeMap::new();
     let mut due = clock();
+    let mut wake = due;
+    let mut changes = Changes::default();
+    let mut scanned = false;
     let mut first_change = None;
     let mut last_change = due;
     let mut full = due + Duration::from_secs(300);
@@ -542,8 +642,35 @@ fn sync_loop(
     let mut restore_error = None;
     let mut approval = None;
     loop {
-        let (command, changed) = poll();
+        let mut wait = wake.saturating_duration_since(clock());
+        // 受信ソケットの確認だけは従来の応答間隔を守る。
+        if network.is_some() {
+            wait = wait.min(Duration::from_millis(100));
+        }
+        let (command, changed) = poll(wait);
         match command {
+            Ok(Command::Configure(next)) if settings.can_keep_worker(&next) => {
+                let mode_changed = engine.conflict_mode != next.conflict_mode;
+                engine.conflict_mode = next.conflict_mode;
+                if mode_changed && let Some(net) = &mut network {
+                    // 次の接続から新しいモードで通知する。復元や承認待ちは保持する。
+                    match Snapshot::from_engine(&engine, layout.name.clone()) {
+                        Ok(snapshot) => net.publish(snapshot),
+                        Err(error) => {
+                            network = None;
+                            report.network_error =
+                                Some(NetworkIssue::Unavailable(format!("{error:#}")));
+                        }
+                    }
+                }
+                if manual != next.manual {
+                    manual = next.manual;
+                    if let Some(net) = &mut network {
+                        net.advertise_now();
+                    }
+                }
+                notify(&report);
+            }
             Ok(Command::Configure(next)) => return next,
             Ok(cmd) => {
                 match cmd {
@@ -581,13 +708,14 @@ fn sync_loop(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Settings::default(),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if changed {
+        if changed.pending() {
+            changes.merge(changed);
             last_change = clock();
             first_change.get_or_insert(last_change);
         }
         if let Some(net) = &mut network {
             let old = report.network_error.clone();
-            let updates = net.poll(settings.manual, &mut report.network_error);
+            let updates = net.poll(manual, &mut report.network_error);
             if !updates.is_empty() {
                 report.network_error = None;
                 report
@@ -628,9 +756,20 @@ fn sync_loop(
                 .min(due.max(first) + MAX_DEFER)
         });
         if clock() < scan_at {
+            wake = scan_at;
             continue;
         }
         first_change = None;
+        let changes = std::mem::take(&mut changes);
+        let limited = scanned
+            && !changes.all
+            && !changes.keys.is_empty()
+            && clock() < due
+            && clock() < full
+            && pending.is_empty()
+            && approval.is_none()
+            && restores.is_empty()
+            && report.pending_delete.is_none();
         if clock() >= full {
             engine.scanner.invalidate();
             full = clock() + Duration::from_secs(300);
@@ -642,12 +781,17 @@ fn sync_loop(
             } else {
                 None
             };
-        let result = reconcile_updates(
-            &mut engine,
-            &mut pending,
-            restore,
-            approval.take().as_deref(),
-        );
+        let result = if limited {
+            engine.reconcile_changed(&changes.keys)
+        } else {
+            reconcile_updates(
+                &mut engine,
+                &mut pending,
+                restore,
+                approval.take().as_deref(),
+            )
+        };
+        scanned = result.is_ok();
         report.pending_delete = engine.pending_delete.clone();
         report.pending_restore = report.pending_delete.is_some() && restore.is_some();
         match result {
@@ -682,11 +826,13 @@ fn sync_loop(
         if restores.is_empty() {
             restore_error = None;
         }
-        due = if !restores.is_empty() && report.pending_delete.is_none() {
-            clock()
-        } else {
-            clock() + Duration::from_secs(30)
-        };
+        // 部分走査が続いても、通知を取りこぼしたコピーを定期的に調べる。
+        if !restores.is_empty() && report.pending_delete.is_none() {
+            due = clock();
+        } else if !limited {
+            due = clock() + Duration::from_secs(30);
+        }
+        wake = due;
     }
 }
 
@@ -717,10 +863,12 @@ mod tests {
         let (layout, settings) = local_config(&engine);
         thread::scope(|scope| {
             let (send, commands) = mpsc::channel();
-            let (change, events) = mpsc::channel();
+            let events = Mutex::new(Changes {
+                all: true,
+                ..Default::default()
+            });
             let (output, reports) = mpsc::channel();
             // 最初の復元依頼と同時に通知を受け、待機中に二つ目の依頼を読む。
-            change.send(()).unwrap();
             for request in requests {
                 send.send(Command::Restore(request)).unwrap();
             }
@@ -730,7 +878,12 @@ mod tests {
                     &settings,
                     engine,
                     None,
-                    || poll_input(&commands, &events),
+                    |wait| {
+                        (
+                            commands.recv_timeout(wait),
+                            std::mem::take(&mut *events.lock().unwrap()),
+                        )
+                    },
                     Instant::now,
                     |report| {
                         let _ = output.send(report.clone());
@@ -784,12 +937,21 @@ mod tests {
             &settings,
             engine,
             None,
-            || {
+            |_| {
                 let Some((at, changed, command)) = inputs.next() else {
-                    return (Err(mpsc::RecvTimeoutError::Disconnected), false);
+                    return (
+                        Err(mpsc::RecvTimeoutError::Disconnected),
+                        Changes::default(),
+                    );
                 };
                 millis.set(at);
-                (command.ok_or(mpsc::RecvTimeoutError::Timeout), changed)
+                (
+                    command.ok_or(mpsc::RecvTimeoutError::Timeout),
+                    Changes {
+                        all: changed,
+                        ..Default::default()
+                    },
+                )
             },
             || start + Duration::from_millis(millis.get()),
             |report| {
@@ -798,6 +960,157 @@ mod tests {
             },
         );
         scans
+    }
+
+    #[test]
+    fn parked_worker_wakes_for_changes_commands_and_shutdown() {
+        let events = Arc::new(Mutex::new(Changes::default()));
+        let pending = events.clone();
+        let (send, commands) = mpsc::channel();
+        let (ready, waiting) = mpsc::channel();
+        let join = thread::spawn(move || {
+            loop {
+                let (cmd, change) = poll_input(&commands, &pending, Duration::from_secs(30));
+                if change.pending() {
+                    ready.send("event").unwrap();
+                }
+                match cmd {
+                    Ok(Command::Scan) => ready.send("scan").unwrap(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    _ => {}
+                }
+            }
+            ready.send("stopped").unwrap();
+        });
+        let mut worker = Worker {
+            channel: Some((send, join)),
+            activity: Default::default(),
+            reports: Default::default(),
+        };
+        events.lock().unwrap().all = true;
+        worker.channel.as_ref().unwrap().1.thread().unpark();
+        let next = || waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), "event");
+        worker.send(Command::Scan).unwrap();
+        assert_eq!(next(), "scan");
+        worker.stop();
+        assert_eq!(next(), "stopped");
+    }
+
+    #[test]
+    fn watcher_keeps_both_names_and_falls_back_for_unknown_events() {
+        use notify::event::{ModifyKind, RenameMode};
+        use notify::{Event, EventKind};
+        let roots = [PathBuf::from("root")];
+        let rules = Exclusions::default();
+        let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(roots[0].join("OLD"))
+            .add_path(roots[0].join("New"));
+        let mut changes = Changes::event(&roots, &rules, Ok(renamed));
+        assert_eq!(
+            changes.keys,
+            BTreeSet::from(["old".to_owned(), "new".to_owned()])
+        );
+        for i in 0..256 {
+            let event =
+                Event::new(EventKind::Any).add_path(roots[0].join(format!("item{i}/SKILL.md")));
+            changes.merge(Changes::event(&roots, &rules, Ok(event)));
+        }
+        assert!(changes.all && changes.keys.is_empty());
+        for path in [roots[0].clone(), PathBuf::from("unknown")] {
+            let event = Event::new(EventKind::Any).add_path(path);
+            assert!(Changes::event(&roots, &rules, Ok(event)).all);
+        }
+    }
+
+    #[test]
+    fn periodic_scan_follows_partial_refresh_even_with_more_notifications() {
+        let (_temp, engine, _) = two_files();
+        let (layout, settings) = local_config(&engine);
+        let roots = engine.roots.clone();
+        let start = Instant::now();
+        let elapsed = std::cell::Cell::new(0);
+        let mut times = [0, 1000, 1950, 30000].into_iter();
+        let reports_pending = std::cell::Cell::new(false);
+        let mut reports = Vec::new();
+        sync_loop(
+            &layout,
+            &settings,
+            engine,
+            None,
+            |wait| {
+                match elapsed.get() {
+                    0 if !reports_pending.get() => assert_eq!(wait, Duration::ZERO),
+                    0 => assert_eq!(wait, Duration::from_secs(30)),
+                    1000 => assert_eq!(wait, Duration::from_millis(950)),
+                    1950 => assert_eq!(wait, Duration::from_millis(28050)),
+                    _ => {}
+                }
+                let Some(at) = times.next() else {
+                    return (
+                        Err(mpsc::RecvTimeoutError::Disconnected),
+                        Changes::default(),
+                    );
+                };
+                elapsed.set(at);
+                let mut changes = Changes::default();
+                if at == 1000 {
+                    for name in ["a", "b"] {
+                        fs::write(roots[0].join(name).join("SKILL.md"), "updated").unwrap();
+                    }
+                    changes.keys.insert("a".to_owned());
+                }
+                (Err(mpsc::RecvTimeoutError::Timeout), changes)
+            },
+            || start + Duration::from_millis(elapsed.get()),
+            |report| {
+                assert!(report.error.is_none(), "{:?}", report.error);
+                reports_pending.set(true);
+                reports.push(elapsed.get());
+                if elapsed.get() == 1950 {
+                    assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"updated");
+                    assert_eq!(fs::read(roots[1].join("b/SKILL.md")).unwrap(), b"new");
+                }
+            },
+        );
+        assert_eq!(reports, [0, 1950, 30000]);
+        assert_eq!(fs::read(roots[1].join("b/SKILL.md")).unwrap(), b"updated");
+    }
+
+    #[test]
+    fn live_settings_keep_the_worker_and_scheduled_scan() {
+        let (_temp, engine, _) = two_files();
+        let (_, mut settings) = local_config(&engine);
+        settings.conflict_mode = ConflictMode::Always;
+        let mut manual = settings.clone();
+        manual.manual = Some(Ipv4Addr::LOCALHOST);
+        let inputs = [
+            (0, false, None),
+            (100, false, Some(Command::Configure(settings.clone()))),
+            (200, false, Some(Command::Configure(manual))),
+            (30000, false, None),
+        ];
+        assert_eq!(simulate(engine, inputs.into_iter()), [0, 100, 200, 30000]);
+        for changed in [
+            Settings {
+                enabled: false,
+                ..settings.clone()
+            },
+            Settings {
+                folders: Vec::new(),
+                ..settings.clone()
+            },
+            Settings {
+                key: "a".repeat(64),
+                local_only: false,
+                ..settings.clone()
+            },
+        ] {
+            assert!(!settings.can_keep_worker(&changed));
+        }
+        let mut changed = settings.clone();
+        changed.excluded_skills.exclude_invisible = false;
+        assert!(!settings.can_keep_worker(&changed));
     }
 
     #[test]

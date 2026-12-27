@@ -15,7 +15,7 @@ use crate::{
     },
     storage::{
         BodyCache, Scanner, check_root, excluded_path, install, management::Removal, marker_name,
-        remove_excluded, save_json,
+        remove_excluded, save_json, selected_skill,
     },
 };
 
@@ -379,6 +379,28 @@ impl Engine {
         restore: Option<&Restore>,
         approval: Option<&str>,
     ) -> Result<usize> {
+        self.reconcile_scoped(remote, restore, approval, None)
+    }
+
+    pub fn reconcile_changed(&mut self, keys: &BTreeSet<String>) -> Result<usize> {
+        // 競合の候補更新や削除承認は、前回の状態と全コピーを一緒に確認する。
+        let full = keys.is_empty()
+            || self.pending_delete.is_some()
+            || self.ledger.pending().next().is_some()
+            || self
+                .roots
+                .iter()
+                .any(|root| !self.ledger.observed.contains_key(root));
+        self.reconcile_scoped([], None, None, (!full).then_some(keys))
+    }
+
+    fn reconcile_scoped<'a>(
+        &mut self,
+        remote: impl IntoIterator<Item = (&'a str, &'a Catalog, ConflictMode)>,
+        restore: Option<&Restore>,
+        approval: Option<&str>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<usize> {
         self.pending_delete = None;
         if restore.is_some() {
             self.scanner.invalidate();
@@ -387,10 +409,11 @@ impl Engine {
             // 一つのフォルダでの一致がほかのコピーにも適用されるため、
             // 前回の版と比較する前にすべての同期先を調べる。
             let mut excluded = self.scanner.excluded.clone();
-            self.scanner.bodies.resolve_rules(
+            self.scanner.bodies.resolve_rules_for(
                 &self.roots,
                 &mut excluded,
                 Some((&self.ledger, &self.objects)),
+                only,
             )?;
             if excluded.body_hits != self.scanner.excluded.body_hits {
                 let mut updated = self.ledger.clone();
@@ -417,21 +440,30 @@ impl Engine {
                     }
                 }
             }
-            let active = observed.cloned().unwrap_or_default();
+            // 通知の対象外のファイルを、今回の走査で消えたものとして扱わない。
+            let active = match (only, observed) {
+                (Some(_), Some(files)) => Arc::new(
+                    files
+                        .iter()
+                        .filter(|(path, _)| selected_skill(only, path))
+                        .map(|(path, blob)| (path.clone(), blob.clone()))
+                        .collect(),
+                ),
+                _ => observed.cloned().unwrap_or_default(),
+            };
             let mut old = active.clone();
             if let Some(saved) = next.suspended_observed.get_mut(root)
                 && saved
                     .keys()
-                    .any(|path| !self.scanner.excluded.matches(path))
+                    .any(|path| selected_skill(only, path) && !self.scanner.excluded.matches(path))
             {
-                Arc::make_mut(&mut old).extend(
-                    Arc::make_mut(saved)
-                        .extract_if(.., |path, _| !self.scanner.excluded.matches(path)),
-                );
+                Arc::make_mut(&mut old).extend(Arc::make_mut(saved).extract_if(.., |path, _| {
+                    selected_skill(only, path) && !self.scanner.excluded.matches(path)
+                }));
             }
             let scan = self
                 .scanner
-                .scan(root, &self.objects, &self.ledger.catalog, &old)
+                .scan_for(root, &self.objects, &self.ledger.catalog, &old, only)
                 .with_context(|| msg("error.check_root").with(root.display()))?;
             let actor =
                 blake3::hash(format!("{}:{}", self.ledger.device, root.display()).as_bytes())
@@ -501,16 +533,30 @@ impl Engine {
                 next.merge(name, edit, &self.objects, &self.scanner.excluded)?;
             }
             self.skipped += scan.skipped.len();
-            next.observed.insert(root.clone(), scan.files.clone());
+            if only.is_none() {
+                next.observed.insert(root.clone(), scan.files.clone());
+            } else if active != scan.files {
+                let files = Arc::make_mut(next.observed.get_mut(root).unwrap());
+                for path in active.keys() {
+                    files.remove(path);
+                }
+                files.extend(
+                    scan.files
+                        .iter()
+                        .map(|(path, blob)| (path.clone(), blob.clone())),
+                );
+            }
             scans.push(scan);
         }
         next.suspended_observed.retain(|_, files| !files.is_empty());
         next.suspended_imports.retain(|_, skills| {
-            skills.retain(|skill| self.scanner.excluded.matches(skill));
+            skills.retain(|skill| {
+                !selected_skill(only, skill) || self.scanner.excluded.matches(skill)
+            });
             !skills.is_empty()
         });
         self.scanner
-            .prune(scans.iter().map(|s| s.files.len()).sum());
+            .prune(next.observed.values().map(|files| files.len()).sum());
         let remote: Vec<_> = remote.into_iter().collect();
         for &(_, incoming, _) in &remote {
             validate(incoming)?;
@@ -576,12 +622,17 @@ impl Engine {
             let observed = finished.observed.get_mut(root).unwrap();
             // 新規作成中に中断しても、補助ファイルだけの管理外フォルダを残さない。
             // 先に書いたマーカーは通常の巡回時に反映済みと判定される。
-            let new_markers = self.ledger.catalog.iter().filter(|(name, version)| {
+            let targets = self
+                .ledger
+                .catalog
+                .iter()
+                .filter(|(path, _)| selected_skill(only, path));
+            let new_markers = targets.clone().filter(|(name, version)| {
                 version.value.is_some()
                     && marker_name(name).is_some()
                     && !scan.files.contains_key(*name)
             });
-            for (name, version) in new_markers.chain(self.ledger.catalog.iter()) {
+            for (name, version) in new_markers.chain(targets) {
                 if waiting.contains(name.split('/').next().unwrap())
                     || scan
                         .skipped

@@ -4147,3 +4147,104 @@ fn removing_the_marker_does_not_send_an_invisible_edit_from_a_tracked_helper() {
     assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"original");
     assert_eq!(fs::read(pc.roots[1].join("review/help")).unwrap(), b"one");
 }
+
+#[test]
+fn limited_scan_defers_unrelated_edits_and_preserves_exclusions() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "old");
+    pc.write(0, "other/SKILL.md", "known");
+    pc.write(0, "private/SKILL.md", "hidden\u{200b}");
+    pc.write(1, "unmanaged/notes", "local");
+    pc.scan();
+    assert_eq!(pc.engine.skipped, 1);
+    let before = pc.engine.ledger.catalog["other/SKILL.md"].clone();
+
+    pc.write(0, MARKER, "updated");
+    pc.write(0, "other/SKILL.md", "missed event");
+    pc.write(0, "private/SKILL.md", "public");
+    let selected = [model::skill_key("ReViEw")].into();
+    assert_eq!(pc.engine.reconcile_changed(&selected).unwrap(), 1);
+    pc.check(MARKER, b"updated");
+    assert_eq!(pc.engine.skipped, 1);
+    assert_eq!(pc.engine.ledger.catalog["other/SKILL.md"], before);
+    assert_eq!(
+        fs::read(pc.roots[1].join("other/SKILL.md")).unwrap(),
+        b"known"
+    );
+    assert!(pc.engine.scanner.excluded.matches("private/SKILL.md"));
+    assert!(!pc.roots[1].join("private").exists());
+    assert_eq!(pc.engine.reconcile_changed(&selected).unwrap(), 0);
+    pc.engine.reconcile(&[], None, None).unwrap();
+    pc.check("other/SKILL.md", b"missed event");
+    pc.check("private/SKILL.md", b"public");
+}
+
+#[test]
+fn limited_scan_tracks_both_rename_ends_and_markerless_helpers() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "skill");
+    pc.write(0, "review/docs/notes", "old");
+    pc.scan();
+    let new = "Café";
+    fs::rename(pc.roots[0].join("review"), pc.roots[0].join(new)).unwrap();
+    let renamed = [model::skill_key("review"), model::skill_key("CAFE\u{301}")].into();
+    pc.engine.reconcile_changed(&renamed).unwrap();
+    assert!(!pc.roots[1].join("review").exists());
+    pc.check("Café/SKILL.md", b"skill");
+    pc.check("Café/docs/notes", b"old");
+
+    let selected = [model::skill_key(new)].into();
+    fs::remove_file(pc.roots[0].join("Café/SKILL.md")).unwrap();
+    pc.write(0, "Café/docs/notes", "first edit");
+    pc.write(0, "Café/docs/local", "local only");
+    pc.engine.reconcile_changed(&selected).unwrap();
+    assert!(!pc.roots[1].join("Café/SKILL.md").exists());
+    pc.check("Café/docs/notes", b"first edit");
+    pc.write(0, "Café/docs/notes", "another change");
+    pc.engine.reconcile_changed(&selected).unwrap();
+    pc.check("Café/docs/notes", b"another change");
+    assert!(!pc.roots[1].join("Café/docs/local").exists());
+}
+
+#[test]
+fn limited_scan_checks_other_copies_before_installing() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "skill");
+    pc.write(0, "review/help", "original");
+    pc.scan();
+    pc.write(0, MARKER, "new version");
+    pc.write(1, "review/help", "private\u{200b}");
+    let selected = ["review".to_owned()].into();
+    assert_eq!(pc.engine.reconcile_changed(&selected).unwrap(), 0);
+    assert!(pc.engine.scanner.excluded.matches(MARKER));
+    assert!(pc.engine.ledger.suspended.contains_key(MARKER));
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"skill");
+    pc.write(1, "review/help", "original");
+    pc.engine.reconcile_changed(&selected).unwrap();
+    pc.check(MARKER, b"new version");
+    assert!(!pc.engine.scanner.excluded.matches(MARKER));
+}
+
+#[cfg(unix)]
+#[test]
+fn limited_scan_rejects_substituted_links() {
+    use std::os::unix::fs::symlink;
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "old");
+    pc.write(0, "other/SKILL.md", "unchanged");
+    pc.scan();
+    symlink("missing", pc.roots[0].join("other/link")).unwrap();
+    pc.write(0, MARKER, "new version");
+    let selected = ["review".to_owned()].into();
+    assert_eq!(pc.engine.reconcile_changed(&selected).unwrap(), 1);
+    assert!(pc.engine.reconcile(&[], None, None).is_err());
+    fs::remove_file(pc.roots[0].join("other/link")).unwrap();
+    pc.scan();
+
+    let folder = pc.roots[0].join("review");
+    let outside = pc.dir.path().join("outside");
+    fs::rename(&folder, &outside).unwrap();
+    symlink(&outside, &folder).unwrap();
+    assert!(pc.engine.reconcile_changed(&selected).is_err());
+    assert_eq!(fs::read(pc.roots[1].join(MARKER)).unwrap(), b"new version");
+}
