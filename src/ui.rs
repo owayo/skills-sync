@@ -137,11 +137,66 @@ impl FolderEditor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginOp {
+    Check,
+    Repair(LoginIssue),
+    Toggle(bool),
+    Setup,
+}
+
+impl LoginOp {
+    // OS の応答待ちに言語や同期先が変わっても、以前の設定で上書きしない。
+    fn settings(self, current: &Settings, proposed: Option<&Settings>) -> Option<Settings> {
+        match self {
+            Self::Toggle(auto_start) => Some(Settings {
+                auto_start,
+                ..current.clone()
+            }),
+            Self::Setup if !current.configured() && current.auto_start => {
+                let proposal = proposed?;
+                Some(Settings {
+                    key: proposal.key.clone(),
+                    local_only: proposal.local_only,
+                    enabled: proposal.enabled,
+                    manual: proposal.manual,
+                    ..current.clone()
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Login {
+    issue: Option<LoginIssue>,
+    pending: Option<LoginOp>,
+}
+
+impl Login {
+    fn begin(&mut self, op: LoginOp) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.pending = Some(op);
+        true
+    }
+
+    fn finish(&mut self, op: LoginOp, result: Result<Option<LoginIssue>>) -> Result<()> {
+        if self.pending == Some(op) {
+            self.pending = None;
+            self.issue = result?;
+        }
+        Ok(())
+    }
+}
+
 struct Dashboard {
     _lock: File,
     layout: Layout,
     settings: Settings,
-    login_issue: Option<LoginIssue>,
+    login: Login,
     proposed: Option<Settings>,
     draft: Option<FolderEditor>,
     manager: Option<Box<management::Manager>>,
@@ -294,8 +349,76 @@ fn styled_button(
 }
 
 impl Dashboard {
+    fn start_login(&mut self, op: LoginOp, cx: &mut Context<Screen>) {
+        let check = if op == LoginOp::Check {
+            let Some(check) = crate::startup::login_issue(&self.layout, &self.settings) else {
+                return;
+            };
+            #[cfg(target_os = "macos")]
+            let check = cx.background_spawn(check);
+            Some(check)
+        } else {
+            None
+        };
+        if !self.login.begin(op) {
+            return;
+        }
+        let layout = self.layout.clone();
+        // Windows の有効化要求は UI スレッドから出し、完了までイベント処理を続ける。
+        cx.spawn(async move |this, cx| {
+            let result = if let Some(check) = check {
+                Ok(check.await)
+            } else if let LoginOp::Repair(issue) = op {
+                crate::startup::repair_login(&layout, issue).await
+            } else {
+                let enable = op != LoginOp::Toggle(false);
+                crate::startup::save(&layout, enable, || {
+                    this.update(cx, |screen, _| match &mut screen.0 {
+                        Ok(app) if app.login.pending == Some(op) => app.save_login(op),
+                        _ => Ok(false),
+                    })
+                    .unwrap_or(Ok(false))
+                })
+                .await
+                .map(|()| None)
+            };
+            let _ = this.update(cx, |screen, cx| {
+                if let Ok(app) = &mut screen.0 {
+                    if let Err(error) = app.login.finish(op, result) {
+                        app.failure = Some(format!("{error:#}"));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_login(&mut self, op: LoginOp) -> Result<bool> {
+        let Some(next) = op.settings(&self.settings, self.proposed.as_ref()) else {
+            return Ok(false);
+        };
+        self.layout.save(&next)?;
+        if op == LoginOp::Setup {
+            // 保存後のワーカーエラーでは、保存済み設定と一致する登録を維持する。
+            if let Err(error) = self.apply_configuration(next) {
+                self.failure = Some(format!("{error:#}"));
+            }
+        } else {
+            if let Some(proposal) = self.proposed.as_mut() {
+                proposal.auto_start = next.auto_start;
+            }
+            self.settings = next;
+        }
+        Ok(true)
+    }
+
     fn configure(&mut self, settings: Settings) -> Result<()> {
-        crate::startup::save(&self.layout, &self.settings, &settings)?;
+        self.layout.save(&settings)?;
+        self.apply_configuration(settings)
+    }
+
+    fn apply_configuration(&mut self, settings: Settings) -> Result<()> {
         self.worker
             .send(Command::Configure(settings.clone()))
             .context(t!("error.resume"))?;
@@ -421,21 +544,17 @@ impl Dashboard {
                 self.page = page;
             }
             Action::AutoStart => {
-                if let Some(issue) = self.login_issue {
-                    self.login_issue = crate::startup::repair_login(&self.layout, issue)?;
+                if self.login.pending.is_some() {
                     return Ok(());
                 }
-                let mut next = self.settings.clone();
-                next.auto_start = !next.auto_start;
-                if next.configured() {
-                    crate::startup::save(&self.layout, &self.settings, &next)?;
+                let op = LoginOp::Toggle(!self.settings.auto_start);
+                if let Some(issue) = self.login.issue {
+                    self.start_login(LoginOp::Repair(issue), cx);
+                } else if self.settings.configured() {
+                    self.start_login(op, cx);
                 } else {
-                    self.layout.save(&next)?;
+                    self.save_login(op)?;
                 }
-                if let Some(proposal) = self.proposed.as_mut() {
-                    proposal.auto_start = next.auto_start;
-                }
-                self.settings = next;
             }
             Action::EditFolders => {
                 if self.draft.is_none() {
@@ -524,6 +643,9 @@ impl Dashboard {
                 self.proposed = None;
             }
             Action::Local | Action::Create | Action::Join => {
+                if self.login.pending == Some(LoginOp::Setup) {
+                    return Ok(());
+                }
                 let key = match action {
                     Action::Local => String::new(),
                     Action::Create => random_key()?,
@@ -539,7 +661,12 @@ impl Dashboard {
             }
             Action::Cancel => self.proposed = None,
             Action::Accept => {
-                self.configure(self.proposed.clone().context(t!("error.no_group"))?)?
+                let next = self.proposed.clone().context(t!("error.no_group"))?;
+                if !self.settings.configured() && next.auto_start {
+                    self.start_login(LoginOp::Setup, cx);
+                } else {
+                    self.configure(next)?;
+                }
             }
             Action::Toggle => self.configure(Settings {
                 enabled: !self.settings.enabled,
@@ -848,6 +975,20 @@ impl Dashboard {
     }
 
     fn pairing(&self, cx: &Context<Screen>) -> Div {
+        if self.login.pending == Some(LoginOp::Setup) {
+            return card().child(label(t!("preview.loading"), 14., MUTED)).when(
+                self.proposed.is_some(),
+                |d| {
+                    d.child(button(
+                        t!("common.cancel"),
+                        "history",
+                        false,
+                        Action::Cancel,
+                        cx,
+                    ))
+                },
+            );
+        }
         if let Some(proposal) = &self.proposed {
             let confirmation = if proposal.local_only {
                 card()
@@ -894,8 +1035,16 @@ impl Dashboard {
             })
     }
 
-    fn login_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
-        let on = self.settings.auto_start && self.login_issue.is_none();
+    fn login_switch(&self, cx: &Context<Screen>) -> gpui::AnyElement {
+        if self.login.pending.is_some() {
+            return row()
+                .justify_between()
+                .py_1()
+                .child(bold(t!("startup.label"), 14., INK))
+                .child(label(t!("preview.loading"), 13., MUTED))
+                .into_any_element();
+        }
+        let on = self.settings.auto_start && self.login.issue.is_none();
         let content = row()
             .gap_3()
             .py_1()
@@ -904,7 +1053,7 @@ impl Dashboard {
                     .flex_1()
                     .child(bold(t!("startup.label"), 14., INK))
                     .child(label(
-                        match self.login_issue {
+                        match self.login.issue {
                             Some(LoginIssue::Missing) => t!("startup.missing"),
                             Some(LoginIssue::Other) => t!("startup.other"),
                             Some(LoginIssue::Unreadable) => t!("startup.unreadable"),
@@ -925,7 +1074,7 @@ impl Dashboard {
                 if on { TEAL } else { MUTED },
             ))
             .child(switch(on));
-        clickable("login-switch", content, Action::AutoStart, cx)
+        clickable("login-switch", content, Action::AutoStart, cx).into_any_element()
     }
 
     fn invisible_switch(&self, cx: &Context<Screen>) -> Div {
@@ -1439,4 +1588,46 @@ fn cancelled_folder_checks_cannot_update_a_reopened_editor() {
     reopened.editable().unwrap().toggle(0);
     assert!(!reopened.finish(&active));
     assert!(reopened.editable().unwrap().selected.is_empty());
+}
+
+#[test]
+fn login_requests_are_serial_and_late_replies_are_ignored() {
+    let mut login = Login::default();
+    assert!(login.begin(LoginOp::Check));
+    assert!(!login.begin(LoginOp::Toggle(false)));
+    login
+        .finish(LoginOp::Check, Ok(Some(LoginIssue::Missing)))
+        .unwrap();
+    let repair = LoginOp::Repair(LoginIssue::Missing);
+    assert!(login.begin(repair));
+    assert!(!login.begin(repair));
+    login.finish(LoginOp::Check, Ok(None)).unwrap();
+    assert_eq!(login.issue, Some(LoginIssue::Missing));
+    assert_eq!(login.pending, Some(repair));
+    assert!(
+        login
+            .finish(repair, Err(anyhow::anyhow!("denied")))
+            .is_err()
+    );
+    assert_eq!(login.issue, Some(LoginIssue::Missing));
+    assert_eq!(login.pending, None);
+}
+
+#[test]
+fn login_completion_preserves_newer_edits_and_respects_cancelled_setup() {
+    let original = Settings::default();
+    let proposal = Settings {
+        local_only: true,
+        enabled: true,
+        ..original.clone()
+    };
+    let current = Settings {
+        hide_excluded_skills: true,
+        ..original
+    };
+    assert!(LoginOp::Setup.settings(&current, None).is_none());
+    let configured = LoginOp::Setup.settings(&current, Some(&proposal)).unwrap();
+    assert!(configured.local_only && configured.enabled && configured.hide_excluded_skills);
+    let updated = LoginOp::Toggle(false).settings(&configured, None).unwrap();
+    assert!(!updated.auto_start && updated.hide_excluded_skills && updated.enabled);
 }

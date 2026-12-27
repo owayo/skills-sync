@@ -50,15 +50,15 @@ pub fn launch(init: Result<Session>, login: bool) {
         ]);
 
         let mut tray = None;
-        let screen = cx.new(|_| {
+        let screen = cx.new(|cx| {
             Screen(init.map(|(lock, layout, settings)| {
                 let result = Tray::new().and_then(|icon| {
                     fs::write(layout.data.join("tray.running"), [])?;
                     tray = Some(icon);
                     Ok(())
                 });
-                Dashboard {
-                    login_issue: crate::startup::login_issue(&layout, &settings),
+                let mut dashboard = Dashboard {
+                    login: Default::default(),
                     worker: Worker::start(layout.clone(), settings.clone()),
                     _lock: lock,
                     layout,
@@ -75,7 +75,9 @@ pub fn launch(init: Result<Session>, login: bool) {
                     failure: result
                         .err()
                         .map(|e| t!("error.tray", error = e).into_owned()),
-                }
+                };
+                dashboard.start_login(super::LoginOp::Check, cx);
+                dashboard
             }))
         });
         let resident = tray.is_some();
