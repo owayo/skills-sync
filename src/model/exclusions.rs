@@ -4,7 +4,11 @@ use super::skill_key;
 use crate::i18n::msg;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Read, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read},
+    sync::Arc,
+};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,29 +221,36 @@ impl Exclusions {
     pub fn file_match(
         &self,
         path: &str,
-        mut input: impl Read + std::io::Seek,
+        input: impl Read + std::io::Seek,
     ) -> Result<Option<RuleMatch>> {
+        if self.exclude_invisible && invisible::in_name(path) {
+            return Ok(Some(RuleMatch::Invisible));
+        }
+        let input = input.take(crate::storage::MAX_SIZE + 1);
         let marker = crate::storage::marker_name(path).is_some();
-        if self.exclude_invisible {
-            if invisible::in_name(path)
-                || invisible::in_file((&mut input).take(crate::storage::MAX_SIZE + 1), marker)?
-            {
-                return Ok(Some(RuleMatch::Invisible));
-            }
-            if !marker || !self.rules.iter().any(Rule::uses_body) {
-                return Ok(None);
-            }
-            input.rewind()?;
+        if !marker || !self.rules.iter().any(Rule::uses_body) {
+            return Ok(
+                (self.exclude_invisible && invisible::in_file(input, marker)?)
+                    .then_some(RuleMatch::Invisible),
+            );
         }
-        if !marker {
-            return Ok(None);
+        if !self.exclude_invisible {
+            return Ok(self.body_match(input)?.map(RuleMatch::Keyword));
         }
-        Ok(self
-            .body_match(input.take(crate::storage::MAX_SIZE + 1))?
-            .map(RuleMatch::Keyword))
+        let mut body = BodyReader::new(input, true);
+        let hit = self.search(&mut body)?;
+        // 本文の一致が先に確定しても、末尾まで調べて不可視文字を優先する。
+        if body.has_invisible()? {
+            return Ok(Some(RuleMatch::Invisible));
+        }
+        Ok(hit.map(RuleMatch::Keyword))
     }
 
-    pub fn body_match(&self, mut input: impl Read) -> Result<Option<usize>> {
+    pub fn body_match(&self, input: impl Read) -> Result<Option<usize>> {
+        self.search(&mut BodyReader::new(input, false))
+    }
+
+    fn search(&self, body: &mut BodyReader<impl Read>) -> Result<Option<usize>> {
         let Some(longest) = self
             .rules
             .iter()
@@ -249,36 +260,25 @@ impl Exclusions {
         else {
             return Ok(None);
         };
-        const CHUNK: usize = 32 * 1024;
-        let mut buf = vec![0; CHUNK];
-        let mut kept = 0;
         let mut error = None;
-        let chunks = std::iter::from_fn(|| {
-            let n = input
-                .read(&mut buf[kept..])
-                .map_err(|e| error = Some(e))
-                .ok()?;
-            let end = kept + n;
-            if end == 0 {
-                return None;
+        let mut lower = String::new();
+        let mut pos = 0;
+        let chars = std::iter::from_fn(|| {
+            loop {
+                if let Some(ch) = lower[pos..].chars().next() {
+                    pos += ch.len_utf8();
+                    return Some(ch);
+                }
+                let text = body.next_chunk().map_err(|e| error = Some(e)).ok()??;
+                if text.is_ascii() {
+                    lower.clear();
+                    lower.push_str(&text);
+                    lower.make_ascii_lowercase();
+                } else {
+                    lower = text.to_lowercase();
+                }
+                pos = 0;
             }
-            // 不正なバイトが途中にあっても、末尾の未完成の UTF-8 だけは次に回す。
-            let bytes = &buf[..end];
-            let cut = if n > 0
-                && let Some(i) = bytes.iter().rposition(|b| !matches!(b, 0x80..=0xbf))
-                && str::from_utf8(&bytes[i..]).is_err_and(|e| e.error_len().is_none())
-            {
-                i
-            } else {
-                end
-            };
-            let chars = String::from_utf8_lossy(&bytes[..cut])
-                .to_lowercase()
-                .chars()
-                .collect::<Vec<_>>();
-            kept = end - cut;
-            buf.copy_within(cut..end, 0);
-            Some(chars)
         });
         let find = |text: &str| {
             self.rules
@@ -288,7 +288,7 @@ impl Exclusions {
         // 読み込みをまたいで NFC に変換し、後続の結合文字で変わらない文字だけを検索する。
         // 検索窓は読み込みより小さくし、手前で一致したら次の読み込みを待たずに返す。
         let mut window = String::with_capacity(CHUNK / 2 + 3);
-        let matched = chunks.flatten().nfc().find_map(|ch| {
+        let matched = chars.fuse().nfc().find_map(|ch| {
             window.push(ch);
             if window.len() < CHUNK / 2 {
                 return None;
@@ -362,5 +362,193 @@ impl Exclusions {
             Arc::make_mut(&mut self.manual.0).remove(&key);
         }
         true
+    }
+}
+
+const CHUNK: usize = 32 * 1024;
+
+// キーワード検索と不可視文字検査が同じ UTF-8 の区切りを使う。
+struct BodyReader<R> {
+    input: R,
+    buf: Vec<u8>,
+    tail: std::ops::Range<usize>,
+    check_invisible: bool,
+    first: bool,
+    found: bool,
+    done: bool,
+}
+
+impl<R: Read> BodyReader<R> {
+    fn new(input: R, check_invisible: bool) -> Self {
+        Self {
+            input,
+            buf: Vec::new(),
+            tail: 0..0,
+            check_invisible,
+            first: true,
+            found: false,
+            done: false,
+        }
+    }
+
+    fn next_chunk(&mut self) -> io::Result<Option<std::borrow::Cow<'_, str>>> {
+        if self.done {
+            return Ok(None);
+        }
+        self.buf.resize(CHUNK, 0);
+        let kept = self.tail.len();
+        self.buf.copy_within(self.tail.clone(), 0);
+        let n = self.input.read(&mut self.buf[kept..])?;
+        self.done = n == 0;
+        let bytes = &self.buf[..kept + n];
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        // 不正なバイトが途中にあっても、末尾の未完成の UTF-8 だけは次に回す。
+        let cut = if n > 0
+            && let Some(i) = bytes.iter().rposition(|b| !matches!(b, 0x80..=0xbf))
+            && str::from_utf8(&bytes[i..]).is_err_and(|e| e.error_len().is_none())
+        {
+            i
+        } else {
+            bytes.len()
+        };
+        self.tail = cut..bytes.len();
+        let text = String::from_utf8_lossy(&bytes[..cut]);
+        if self.check_invisible {
+            let check = if self.first {
+                text.strip_prefix('\u{feff}').unwrap_or(&text)
+            } else {
+                &text
+            };
+            self.first &= text.is_empty();
+            if !check.is_ascii() && invisible::in_name(check) {
+                self.found = true;
+                self.done = true;
+                return Ok(None);
+            }
+        }
+        Ok(Some(text))
+    }
+
+    fn has_invisible(&mut self) -> io::Result<bool> {
+        while self.next_chunk()?.is_some() {}
+        Ok(self.found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Cursor, Seek, SeekFrom};
+
+    const MARKER: &str = "sample/SKILL.md";
+
+    #[derive(Default)]
+    struct Counted<'a> {
+        input: Cursor<&'a [u8]>,
+        bytes: usize,
+        seeks: usize,
+        max_read: usize,
+        fail_at_end: bool,
+    }
+
+    impl<'a> Counted<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self {
+                input: Cursor::new(data),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.max_read = self.max_read.max(buf.len());
+            let n = self.input.read(buf)?;
+            if self.fail_at_end && n == 0 {
+                return Err(io::Error::other("read failed"));
+            }
+            self.bytes += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.seeks += 1;
+            self.input.seek(pos)
+        }
+    }
+
+    #[test]
+    fn marker_checks_share_one_bounded_read() {
+        let data = vec![b'a'; 4 << 20];
+        for exclude_invisible in [true, false] {
+            for keyword in [true, false] {
+                let mut rules = Exclusions {
+                    exclude_invisible,
+                    ..Default::default()
+                };
+                if keyword {
+                    rules.save_rule(None, Target::Body, "absent").unwrap();
+                }
+                let mut input = Counted::new(&data);
+                assert_eq!(rules.file_match(MARKER, &mut input).unwrap(), None);
+                let expected = if exclude_invisible || keyword {
+                    data.len()
+                } else {
+                    0
+                };
+                assert_eq!(input.bytes, expected);
+                assert_eq!(input.seeks, 0);
+                assert!(input.max_read <= 32 * 1024);
+            }
+        }
+    }
+
+    #[test]
+    fn marker_checks_keep_combining_marks_and_invalid_utf8_across_reads() {
+        let mut rules = Exclusions::default();
+        rules.save_rule(None, Target::Body, "cafe").unwrap();
+        rules.save_rule(None, Target::Body, "café").unwrap();
+        let mut bytes = vec![b'x'; CHUNK - 4];
+        bytes.extend_from_slice("CAFE\u{301}".as_bytes());
+        bytes.push(0xff);
+        assert_eq!(
+            rules.file_match(MARKER, Cursor::new(&bytes)).unwrap(),
+            Some(RuleMatch::Keyword(1))
+        );
+        bytes.extend_from_slice("\u{200b}".as_bytes());
+        assert_eq!(
+            rules.file_match(MARKER, Cursor::new(bytes)).unwrap(),
+            Some(RuleMatch::Invisible)
+        );
+    }
+
+    #[test]
+    fn invisible_checks_continue_after_a_keyword_and_take_precedence() {
+        let mut rules = Exclusions::default();
+        rules.save_rule(None, Target::Body, "café").unwrap();
+        rules.save_rule(None, Target::Either, "early").unwrap();
+        let text = format!("\u{feff}early CAFE\u{301}{}", "a".repeat(65536));
+        assert_eq!(
+            rules.file_match(MARKER, Cursor::new(&text)).unwrap(),
+            Some(RuleMatch::Keyword(0))
+        );
+        for tail in ["\u{feff}", "\u{200b}", "\u{e0061}"] {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.resize(3 * 32768 - 1, b'X');
+            bytes.extend_from_slice(tail.as_bytes());
+            let mut input = Counted::new(&bytes);
+            assert_eq!(
+                rules.file_match(MARKER, &mut input).unwrap(),
+                Some(RuleMatch::Invisible)
+            );
+            assert_eq!(input.seeks, 0);
+        }
+        let mut input = Counted::new(text.as_bytes());
+        input.fail_at_end = true;
+        assert!(rules.file_match(MARKER, input).is_err());
     }
 }
