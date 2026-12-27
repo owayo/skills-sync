@@ -9,6 +9,7 @@ use std::{
 const MATCH_HEIGHT: f32 = 38.;
 
 pub(super) enum Matches {
+    Inventory,
     Empty,
     Checking {
         _job: Task<()>,
@@ -137,6 +138,18 @@ impl RuleEditor {
     }
 }
 
+impl Matches {
+    pub(super) fn checked_results(&self, toggled: &BTreeSet<String>) -> Result<Option<&Results>> {
+        if toggled.is_empty() {
+            return Ok(None);
+        }
+        let Self::Ready { result, .. } = self else {
+            anyhow::bail!(t!("rules.save_wait"));
+        };
+        Ok(Some(result))
+    }
+}
+
 impl Results {
     fn apply_changes(&self, skills: &[Skill], toggled: &BTreeSet<String>, next: &mut Exclusions) {
         // 検索条件を絞ったとき、最終プレビューから消えたスキルに
@@ -152,6 +165,9 @@ impl Results {
 
 impl RuleEditor {
     pub(in crate::ui::management) fn toggle_exception(&mut self, skill: &Skill) {
+        if !matches!(self.matches, Matches::Ready { .. }) {
+            return;
+        }
         if !self.toggled.remove(&skill.key) {
             self.toggled.insert(skill.key.clone());
         }
@@ -162,10 +178,7 @@ impl RuleEditor {
         skills: &[Skill],
         next: &mut Exclusions,
     ) -> Result<()> {
-        if !self.toggled.is_empty() {
-            let Matches::Ready { result, .. } = &self.matches else {
-                anyhow::bail!(t!("rules.preview_loading"));
-            };
+        if let Some(result) = self.matches.checked_results(&self.toggled)? {
             result.apply_changes(skills, &self.toggled, next);
         }
         Ok(())
@@ -205,6 +218,7 @@ impl RuleEditor {
         }
         body = body.child(header);
         let message = match &self.matches {
+            Matches::Inventory => t!("skills.scanning"),
             Matches::Empty => t!("rules.preview_hint"),
             Matches::Checking { .. } => t!("rules.preview_loading"),
             Matches::Ready {
@@ -234,6 +248,10 @@ impl RuleEditor {
                                     if let Ok(app) = &view.0
                                         && let Some(manager) = &app.manager
                                         && let Some(RulePane::Editor(editor)) = &manager.rule_pane
+                                        && let Matches::Ready {
+                                            result: current, ..
+                                        } = &editor.matches
+                                        && Arc::ptr_eq(current, &result)
                                         && let Some(&(i, field)) = result.hits.get(index)
                                         && let Some(skill) = manager.rows.skills.get(i)
                                     {
