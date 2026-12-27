@@ -189,6 +189,18 @@ impl Settings {
         self.local_only || !self.key.is_empty()
     }
 
+    // 本文の一致は走査結果。画面と同期で検査するコピーが異なる。
+    fn can_keep_worker(&self, next: &Self) -> bool {
+        let mut rules = next.excluded_skills.clone();
+        rules.body_hits = self.excluded_skills.body_hits.clone();
+        self.enabled
+            && next.enabled
+            && self.key == next.key
+            && self.local_only == next.local_only
+            && self.folders == next.folders
+            && self.excluded_skills == rules
+    }
+
     fn network_key(&self) -> Result<Option<[u8; 32]>> {
         // 参加キーが空でも、明示的に選択するまでローカル同期を開始しない。
         if self.key.is_empty() {
@@ -592,6 +604,7 @@ fn sync_loop(
         ..Default::default()
     };
     let mut network: Option<Network> = None;
+    let mut manual = settings.manual;
     let mut pending = BTreeMap::new();
     let mut due = clock();
     let mut changes = Changes::default();
@@ -605,6 +618,28 @@ fn sync_loop(
     loop {
         let (command, changed) = poll();
         match command {
+            Ok(Command::Configure(next)) if settings.can_keep_worker(&next) => {
+                let mode_changed = engine.conflict_mode != next.conflict_mode;
+                engine.conflict_mode = next.conflict_mode;
+                if mode_changed && let Some(net) = &mut network {
+                    // 次の接続から新しいモードで通知する。復元や承認待ちは保持する。
+                    match Snapshot::from_engine(&engine, layout.name.clone()) {
+                        Ok(snapshot) => net.publish(snapshot),
+                        Err(error) => {
+                            network = None;
+                            report.network_error =
+                                Some(NetworkIssue::Unavailable(format!("{error:#}")));
+                        }
+                    }
+                }
+                if manual != next.manual {
+                    manual = next.manual;
+                    if let Some(net) = &mut network {
+                        net.advertise_now();
+                    }
+                }
+                notify(&report);
+            }
             Ok(Command::Configure(next)) => return next,
             Ok(cmd) => {
                 match cmd {
@@ -649,7 +684,7 @@ fn sync_loop(
         }
         if let Some(net) = &mut network {
             let old = report.network_error.clone();
-            let updates = net.poll(settings.manual, &mut report.network_error);
+            let updates = net.poll(manual, &mut report.network_error);
             if !updates.is_empty() {
                 report.network_error = None;
                 report
@@ -958,6 +993,42 @@ mod tests {
         );
         assert_eq!(reports, [0, 1950, 30000]);
         assert_eq!(fs::read(roots[1].join("b/SKILL.md")).unwrap(), b"updated");
+    }
+
+    #[test]
+    fn live_settings_keep_the_worker_and_scheduled_scan() {
+        let (_temp, engine, _) = two_files();
+        let (_, mut settings) = local_config(&engine);
+        settings.conflict_mode = ConflictMode::Always;
+        let mut manual = settings.clone();
+        manual.manual = Some(Ipv4Addr::LOCALHOST);
+        let inputs = [
+            (0, false, None),
+            (100, false, Some(Command::Configure(settings.clone()))),
+            (200, false, Some(Command::Configure(manual))),
+            (30000, false, None),
+        ];
+        assert_eq!(simulate(engine, inputs.into_iter()), [0, 100, 200, 30000]);
+        for changed in [
+            Settings {
+                enabled: false,
+                ..settings.clone()
+            },
+            Settings {
+                folders: Vec::new(),
+                ..settings.clone()
+            },
+            Settings {
+                key: "a".repeat(64),
+                local_only: false,
+                ..settings.clone()
+            },
+        ] {
+            assert!(!settings.can_keep_worker(&changed));
+        }
+        let mut changed = settings.clone();
+        changed.excluded_skills.exclude_invisible = false;
+        assert!(!settings.can_keep_worker(&changed));
     }
 
     #[test]

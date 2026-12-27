@@ -124,6 +124,10 @@ impl Network {
         self.advertise = Instant::now();
     }
 
+    pub fn advertise_now(&mut self) {
+        self.advertise = Instant::now();
+    }
+
     fn spawn(&mut self, addr: SocketAddr, incoming: Option<TcpStream>) {
         let client = incoming.is_none();
         if self.workers >= 6 || (client && self.connections.contains_key(&addr)) {

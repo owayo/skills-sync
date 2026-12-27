@@ -75,6 +75,7 @@ impl Snapshot {
     pub fn is_current(&self, engine: &Engine) -> bool {
         Arc::ptr_eq(&self.source, &engine.ledger.catalog)
             && self.history.ptr_eq(&Arc::downgrade(&engine.ledger.history))
+            && self.hello.conflict_mode == engine.conflict_mode
             && self.excluded == engine.scanner.excluded
     }
 
