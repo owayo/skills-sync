@@ -678,7 +678,6 @@ fn sync_loop(
                         let _moving = activity.begin();
                         let result = engine.remove_skills(&request).map(|token| {
                             approval = Some(token);
-                            engine.scanner.invalidate();
                         });
                         let _ = reply.send(result);
                     }
@@ -1111,6 +1110,45 @@ mod tests {
         let mut changed = settings.clone();
         changed.excluded_skills.exclude_invisible = false;
         assert!(!settings.can_keep_worker(&changed));
+    }
+
+    #[test]
+    fn removing_one_skill_rechecks_only_its_copies_and_reuses_the_others() {
+        use crate::storage::{BODY_CHECKS, CAPTURE_MISSES, management::inventory};
+        let temp = tempfile::tempdir().unwrap();
+        let roots = ["one", "two"].map(|name| temp.path().join(name));
+        let data = temp.path().join("state");
+        let mut engine = Engine::open(&data, &roots).unwrap();
+        for root in &roots {
+            for i in 0..100 {
+                let dir = root.join(format!("skill-{i}"));
+                fs::create_dir(&dir).unwrap();
+                fs::write(dir.join("SKILL.md"), "marker").unwrap();
+                fs::write(dir.join("notes"), "helper").unwrap();
+            }
+        }
+        engine.reconcile(&[], None, None).unwrap();
+        let request = |name: &str| {
+            let keys = std::collections::BTreeSet::from([name.to_owned()]);
+            let skills = inventory(&roots, Some(&keys)).unwrap();
+            Removal::new(roots.to_vec(), skills, &Exclusions::default())
+        };
+        let (tx, rx) = mpsc::channel();
+        let command = Command::Remove(request("skill-0"), tx);
+        BODY_CHECKS.set(0);
+        CAPTURE_MISSES.set(0);
+        assert_eq!(
+            simulate(engine, [(0, false, Some(command))].into_iter()),
+            [0]
+        );
+        rx.recv().unwrap().unwrap();
+        // 移動前は2か所 × 2ファイル。次の照合で残り396件を読み直さない。
+        assert_eq!(BODY_CHECKS.take(), 4);
+        assert_eq!(CAPTURE_MISSES.take(), 0);
+
+        crate::engine::remove_paused(&data, &Exclusions::default(), &request("skill-1")).unwrap();
+        assert_eq!(BODY_CHECKS.take(), 4);
+        assert_eq!(CAPTURE_MISSES.take(), 0);
     }
 
     #[test]

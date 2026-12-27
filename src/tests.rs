@@ -2428,6 +2428,55 @@ fn removing_body_excluded_copies_is_local_across_restart() {
 }
 
 #[test]
+fn paused_removal_keeps_unrelated_suspensions_with_incomplete_body_hits() {
+    let mut pc = Pc::new();
+    for name in ["held", "removed", "active", "selected"] {
+        pc.write(0, &format!("{name}/SKILL.md"), "clean");
+    }
+    pc.scan();
+    for name in ["held", "removed"] {
+        pc.write(0, &format!("{name}/SKILL.md"), "hidden\u{200b}");
+    }
+    pc.scan();
+    pc.engine
+        .remove_skills(&removal(&pc, &["removed"]))
+        .unwrap();
+    let before = &pc.engine.ledger;
+    assert!(before.removed_by_rule.contains_key("removed"));
+    assert!(before.suspended.contains_key("held/SKILL.md"));
+    assert!(before.catalog.contains_key("active/SKILL.md"));
+
+    // 画面の判定に抜けと古い一致があっても、対象外の版を移動しない。
+    let mut partial = model::Exclusions::default();
+    Arc::make_mut(&mut partial.body_hits).insert("active".into(), RuleMatch::Invisible);
+    let request = removal(&pc, &["selected"]);
+    engine::remove_paused(&pc.engine.data, &partial, &request).unwrap();
+    assert!(engine::read_ledger(&pc.engine.data).unwrap().as_ref() == Some(before));
+    assert!(pc.roots.iter().all(|root| !root.join("selected").exists()));
+}
+
+#[test]
+fn changed_removal_scope_bypasses_cached_body_even_with_same_size_and_time() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "clean");
+    pc.scan();
+    let request = removal(&pc, &["review"]);
+    let path = pc.roots[0].join(MARKER);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    pc.write(0, MARKER, "a\u{200b}b");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert!(pc.engine.remove_skills(&request).is_err());
+    assert!(pc.roots.iter().all(|root| root.join(MARKER).exists()));
+    pc.engine.reconcile(&[], None, None).unwrap();
+    assert!(pc.engine.ledger.suspended.contains_key(MARKER));
+}
+
+#[test]
 fn removal_rechecks_the_exclusion_scope_and_preserves_the_ledger_on_failure() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "public");

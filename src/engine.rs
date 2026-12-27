@@ -100,8 +100,28 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
 
 // 除外した版と各同期先の観測は、配信や削除の判定から外して保管する。
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
+    apply_exclusions_for(ledger, excluded, None)
+}
+
+fn apply_exclusions_for(
+    ledger: &mut Ledger,
+    excluded: &Exclusions,
+    only: Option<&BTreeSet<String>>,
+) -> bool {
+    // 一時停止中の画面には、今回確認したスキル以外の本文判定がそろっていない。
+    // 対象外の版や観測は、除外の追加・解除どちらの方向にも動かさない。
+    let decision = |path: &str| {
+        let Some(keys) = only else {
+            return Some(excluded.matches(path));
+        };
+        let key = crate::model::skill_key(path.split('/').next().unwrap());
+        keys.contains(&key).then(|| excluded.contains_key(&key))
+    };
     let before = ledger.removed_by_rule.len();
     Arc::make_mut(&mut ledger.removed_by_rule).retain(|key, rule| {
+        if only.is_some_and(|keys| !keys.contains(key)) {
+            return true;
+        }
         excluded.contains_key(key)
             && !excluded.is_exception(key)
             && match rule {
@@ -116,13 +136,13 @@ fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     let catalog = Arc::make_mut(&mut ledger.catalog);
     let suspended = Arc::make_mut(&mut ledger.suspended);
     let before = catalog.len();
-    catalog.extend(suspended.extract_if(.., |path, _| !excluded.matches(path)));
+    catalog.extend(suspended.extract_if(.., |path, _| decision(path) == Some(false)));
     let restored = catalog.len() != before;
-    suspended.extend(catalog.extract_if(.., |path, _| excluded.matches(path)));
+    suspended.extend(catalog.extract_if(.., |path, _| decision(path) == Some(true)));
     let mut changed = cleared || restored || catalog.len() != before;
     for (root, files) in &mut ledger.observed {
         let mut removed = Arc::make_mut(files)
-            .extract_if(.., |path, _| excluded.matches(path))
+            .extract_if(.., |path, _| decision(path) == Some(true))
             .peekable();
         if removed.peek().is_some() {
             let saved = ledger.suspended_observed.entry(root.clone()).or_default();
@@ -162,22 +182,26 @@ fn remove_local(
     excluded: &mut Exclusions,
     request: &Removal,
 ) -> Result<()> {
+    let keys = request.keys();
     let mut fresh = excluded.clone();
-    BodyCache::default().resolve_rules(
+    BodyCache::default().resolve_rules_for(
         &request.roots,
         &mut fresh,
         Some((ledger, &data.join("objects"))),
+        Some(&keys),
     )?;
     ensure!(
-        request
-            .selected
-            .iter()
-            .all(|skill| request.local_only.contains(&skill.key) == fresh.contains_key(&skill.key)),
+        request.local_only.is_subset(&keys)
+            && request
+                .selected
+                .iter()
+                .all(|skill| request.local_only.contains(&skill.key)
+                    == fresh.contains_key(&skill.key)),
         msg("error.reselect")
     );
 
     let mut next = ledger.clone();
-    apply_exclusions(&mut next, &fresh);
+    apply_exclusions_for(&mut next, &fresh, Some(&keys));
     validate(&next.catalog)?;
     for key in &request.local_only {
         if let Some(&hit) = fresh.body_hits.get(key) {
@@ -340,6 +364,8 @@ impl Engine {
             msg("error.roots_changed")
         );
         let mut keys = request.keys();
+        // 再検証で変更が見つかり移動を中止した場合も、次回は対象の本文を読み直す。
+        self.scanner.invalidate_skills(&self.roots, &keys);
         keys.retain(|key| !request.local_only.contains(key));
         let approved: Vec<_> = self
             .ledger
