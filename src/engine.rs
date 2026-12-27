@@ -1,17 +1,18 @@
 use crate::i18n::msg;
 use crate::model::exclusions::RuleMatch;
 use anyhow::{Context, Result, ensure};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::{
     collections::BTreeSet,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use crate::{
     model::{
-        Backup, Catalog, ConflictMode, Exclusions, Ledger, Restore, ReviewReason, Version,
-        random_key, text, valid_hash, validate,
+        Backup, Blob, Catalog, ConflictMode, Exclusions, Ledger, Restore, ReviewReason, Tree,
+        Version, random_key, text, valid_hash, validate,
     },
     storage::{
         BodyCache, Scanner, check_root, excluded_path, install, management::Removal, marker_name,
@@ -20,17 +21,130 @@ use crate::{
 };
 
 mod conflicts;
+mod observations;
 
 pub struct Engine {
     pub data: PathBuf,
     pub objects: PathBuf,
     pub roots: Vec<PathBuf>,
     pub ledger: Ledger,
+    validated_catalog: Weak<Catalog>,
     pub scanner: Scanner,
     pub(crate) inspections: Arc<crate::wire::InspectionCache>,
     pub skipped: usize,
     pub conflict_mode: ConflictMode,
     pub pending_delete: Option<(String, usize)>,
+}
+
+// 前回と今回の観測はどちらもパス順。両方にあるパスは一度だけ返す。
+fn observation_pairs<'a>(
+    active: &'a Tree,
+    scanned: &'a Tree,
+) -> impl Iterator<Item = (&'a String, Option<&'a Blob>, Option<&'a Blob>)> {
+    let mut active = active.iter().peekable();
+    let mut scanned = scanned.iter().peekable();
+    std::iter::from_fn(move || {
+        let name = match (active.peek(), scanned.peek()) {
+            (Some(&(a, _)), Some(&(b, _))) => a.min(b),
+            (Some(&(name, _)), None) | (None, Some(&(name, _))) => name,
+            (None, None) => return None,
+        };
+        let before = active
+            .next_if(|(path, _)| *path == name)
+            .map(|(_, file)| file);
+        let current = scanned
+            .next_if(|(path, _)| *path == name)
+            .map(|(_, file)| file);
+        Some((name, before, current))
+    })
+}
+
+// Weak は検証済みの割り当てを識別する。所有者が一つでも Arc::make_mut で切り離される。
+fn validate_if_changed(validated: &mut Weak<Catalog>, catalog: &Arc<Catalog>) -> Result<bool> {
+    let candidate = Arc::downgrade(catalog);
+    if validated.ptr_eq(&candidate) {
+        return Ok(false);
+    }
+    validate(catalog)?;
+    *validated = candidate;
+    Ok(true)
+}
+
+#[test]
+fn merged_observations_match_the_sorted_union() {
+    let files = |names: &[&str], size| -> Tree {
+        names
+            .iter()
+            .map(|&name| {
+                (
+                    name.into(),
+                    Blob {
+                        hash: "a".repeat(64),
+                        size,
+                        executable: false,
+                    },
+                )
+            })
+            .collect()
+    };
+    let active = files(&["a", "c", "e", "g"], 1);
+    let current = files(&["b", "c", "d", "g", "h"], 2);
+    let empty = Tree::new();
+    for (before, after) in [
+        (&active, &current),
+        (&current, &active),
+        (&active, &active),
+        (&active, &empty),
+        (&empty, &current),
+        (&empty, &empty),
+    ] {
+        let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+        let expected = names.into_iter().map(|p| (p, before.get(p), after.get(p)));
+        assert!(observation_pairs(before, after).eq(expected));
+    }
+}
+
+#[test]
+fn validation_reuses_only_the_same_catalog() -> Result<()> {
+    let mut catalog = Arc::new(Catalog::new());
+    let mut validated = Weak::new();
+    assert!(validate_if_changed(&mut validated, &catalog)?);
+    assert!(!validate_if_changed(&mut validated, &catalog)?);
+    Arc::make_mut(&mut catalog).insert(
+        "a/SKILL.md".into(),
+        Version::edit(None, &"a".repeat(64), None, None)?,
+    );
+    assert!(validate_if_changed(&mut validated, &catalog)?);
+    assert!(!validate_if_changed(&mut validated, &catalog)?);
+    Arc::make_mut(&mut catalog)
+        .get_mut("a/SKILL.md")
+        .unwrap()
+        .clock
+        .clear();
+    assert!(validate_if_changed(&mut validated, &catalog).is_err());
+    assert!(validate_if_changed(&mut validated, &catalog).is_err());
+    Ok(())
+}
+
+#[test]
+fn receivers_validate_each_catalog_and_local_mutations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root");
+    let mut engine = Engine::open(&dir.path().join("data"), std::slice::from_ref(&root))?;
+    fs::create_dir(root.join("a"))?;
+    fs::write(root.join("a/SKILL.md"), "first")?;
+    engine.reconcile(&[], None, None)?;
+    let mut invalid = engine.ledger.catalog.as_ref().clone();
+    invalid.get_mut("a/SKILL.md").unwrap().clock.clear();
+    // 既知の時計に含まれて統合時に無視される版でも、受信時の検証は省かない。
+    assert!(
+        engine
+            .reconcile(std::slice::from_ref(&invalid), None, None)
+            .is_err()
+    );
+    engine.ledger.catalog = Arc::new(invalid);
+    assert!(engine.reconcile(&[], None, None).is_err());
+    Ok(())
 }
 
 pub fn canonical_roots(paths: &[PathBuf], create: bool) -> Result<Vec<PathBuf>> {
@@ -64,11 +178,39 @@ fn deletion_token(paths: &[&String]) -> Result<String> {
         .to_string())
 }
 
+struct ArchiveWriter {
+    file: tempfile::NamedTempFile,
+    hash: blake3::Hasher,
+}
+
+impl Write for ArchiveWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 fn archive_backups(data: &Path, entries: &[Backup]) -> Result<()> {
     let archive = data.join("archive");
     fs::create_dir_all(&archive)?;
-    let id = blake3::hash(&serde_json::to_vec(entries)?);
-    save_json(&archive.join(format!("{id}.json")), &entries)
+    let mut output = ArchiveWriter {
+        file: tempfile::NamedTempFile::new_in(&archive)?,
+        hash: blake3::Hasher::new(),
+    };
+    {
+        let mut writer = io::BufWriter::new(&mut output);
+        serde_json::to_writer(&mut writer, entries)?;
+        writer.flush()?;
+    }
+    output.file.as_file().sync_all()?;
+    let id = output.hash.finalize();
+    output.file.persist(archive.join(format!("{id}.json")))?;
+    Ok(())
 }
 
 // 除外を削除と誤認しないよう、比較する両方の記録を同時に外す。
@@ -99,8 +241,28 @@ fn detach_excluded(data: &Path, ledger: &mut Ledger) -> Result<bool> {
 
 // 除外した版と各同期先の観測は、配信や削除の判定から外して保管する。
 fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
+    apply_exclusions_for(ledger, excluded, None)
+}
+
+fn apply_exclusions_for(
+    ledger: &mut Ledger,
+    excluded: &Exclusions,
+    only: Option<&BTreeSet<String>>,
+) -> bool {
+    // 一時停止中の画面には、今回確認したスキル以外の本文判定がそろっていない。
+    // 対象外の版や観測は、除外の追加・解除どちらの方向にも動かさない。
+    let decision = |path: &str| {
+        let Some(keys) = only else {
+            return Some(excluded.matches(path));
+        };
+        let key = crate::model::skill_key(path.split('/').next().unwrap());
+        keys.contains(&key).then(|| excluded.contains_key(&key))
+    };
     let before = ledger.removed_by_rule.len();
     Arc::make_mut(&mut ledger.removed_by_rule).retain(|key, rule| {
+        if only.is_some_and(|keys| !keys.contains(key)) {
+            return true;
+        }
         excluded.contains_key(key)
             && !excluded.is_exception(key)
             && match rule {
@@ -115,13 +277,13 @@ fn apply_exclusions(ledger: &mut Ledger, excluded: &Exclusions) -> bool {
     let catalog = Arc::make_mut(&mut ledger.catalog);
     let suspended = Arc::make_mut(&mut ledger.suspended);
     let before = catalog.len();
-    catalog.extend(suspended.extract_if(.., |path, _| !excluded.matches(path)));
+    catalog.extend(suspended.extract_if(.., |path, _| decision(path) == Some(false)));
     let restored = catalog.len() != before;
-    suspended.extend(catalog.extract_if(.., |path, _| excluded.matches(path)));
+    suspended.extend(catalog.extract_if(.., |path, _| decision(path) == Some(true)));
     let mut changed = cleared || restored || catalog.len() != before;
     for (root, files) in &mut ledger.observed {
         let mut removed = Arc::make_mut(files)
-            .extract_if(.., |path, _| excluded.matches(path))
+            .extract_if(.., |path, _| decision(path) == Some(true))
             .peekable();
         if removed.peek().is_some() {
             let saved = ledger.suspended_observed.entry(root.clone()).or_default();
@@ -137,8 +299,10 @@ pub fn read_ledger(data: &Path) -> Result<Option<Ledger>> {
     if !file.try_exists()? {
         return Ok(None);
     }
-    let ledger: Ledger = serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
+    let mut ledger: Ledger =
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
     ensure!(valid_hash(&ledger.device), msg("error.device_id"));
+    observations::apply_observations(data, &mut ledger)?;
     Ok(Some(ledger))
 }
 
@@ -159,22 +323,26 @@ fn remove_local(
     excluded: &mut Exclusions,
     request: &Removal,
 ) -> Result<()> {
+    let keys = request.keys();
     let mut fresh = excluded.clone();
-    BodyCache::default().resolve_rules(
+    BodyCache::default().resolve_rules_for(
         &request.roots,
         &mut fresh,
         Some((ledger, &data.join("objects"))),
+        Some(&keys),
     )?;
     ensure!(
-        request
-            .selected
-            .iter()
-            .all(|skill| request.local_only.contains(&skill.key) == fresh.contains_key(&skill.key)),
+        request.local_only.is_subset(&keys)
+            && request
+                .selected
+                .iter()
+                .all(|skill| request.local_only.contains(&skill.key)
+                    == fresh.contains_key(&skill.key)),
         msg("error.reselect")
     );
 
     let mut next = ledger.clone();
-    apply_exclusions(&mut next, &fresh);
+    apply_exclusions_for(&mut next, &fresh, Some(&keys));
     validate(&next.catalog)?;
     for key in &request.local_only {
         if let Some(&hit) = fresh.body_hits.get(key) {
@@ -193,7 +361,7 @@ fn remove_local(
     let existed = file.try_exists()?;
     let result = request.move_to_trash(|| {
         if next != *ledger {
-            save_json(&file, &next)?;
+            observations::save_ledger(&file, &mut next)?;
             saved = true;
         }
         Ok(())
@@ -201,7 +369,7 @@ fn remove_local(
     if let Err(error) = result {
         if saved {
             if existed {
-                save_json(&file, ledger)?;
+                observations::save_ledger(&file, ledger)?;
             } else {
                 fs::remove_file(file)?;
             }
@@ -276,13 +444,14 @@ impl Engine {
                 .suspended_imports
                 .retain(|root, _| roots.contains(root));
             ledger.bindings = bindings;
-            save_json(&file, &ledger)?;
+            observations::save_ledger(&file, &mut ledger)?;
         }
         scanner.excluded = excluded;
         Ok(Self {
             data: data.to_path_buf(),
             objects,
             roots,
+            validated_catalog: Arc::downgrade(&ledger.catalog),
             ledger,
             scanner,
             inspections: Arc::default(),
@@ -292,7 +461,7 @@ impl Engine {
         })
     }
 
-    fn commit(&mut self, mut next: Ledger) -> Result<()> {
+    fn commit(&mut self, mut next: Ledger) -> Result<bool> {
         // 古いバックアップを残しつつ、使用中の索引の大きさを制限する。
         let mut files = 0;
         let keep = next
@@ -320,11 +489,12 @@ impl Engine {
                 next.history = Arc::new(pending);
             }
         }
-        if self.ledger != next {
-            save_json(&self.data.join("ledger.json"), &next)?;
-            self.ledger = next;
+        if self.ledger == next {
+            return Ok(false);
         }
-        Ok(())
+        observations::save_ledger(&self.data.join("ledger.json"), &mut next)?;
+        self.ledger = next;
+        Ok(true)
     }
 
     // 承認の対象は選択したスキルに現存するファイルだけ。
@@ -336,6 +506,8 @@ impl Engine {
             msg("error.roots_changed")
         );
         let mut keys = request.keys();
+        // 再検証で変更が見つかり移動を中止した場合も、次回は対象の本文を読み直す。
+        self.scanner.invalidate_skills(&self.roots, &keys);
         keys.retain(|key| !request.local_only.contains(key));
         let approved: Vec<_> = self
             .ledger
@@ -418,7 +590,7 @@ impl Engine {
             if excluded.body_hits != self.scanner.excluded.body_hits {
                 let mut updated = self.ledger.clone();
                 apply_exclusions(&mut updated, &excluded);
-                validate(&updated.catalog)?;
+                validate_if_changed(&mut self.validated_catalog, &updated.catalog)?;
                 self.commit(updated)?;
                 self.scanner.excluded = excluded;
             }
@@ -470,27 +642,25 @@ impl Engine {
                     .to_hex()
                     .to_string();
             // 除外前の観測は現存するファイルの比較にだけ使い、不在を削除にしない。
-            let names: BTreeSet<_> = scan.files.keys().chain(active.keys()).collect();
-            for name in names {
-                let current = scan.files.get(name);
-                let parent = self.ledger.catalog.get(name);
+            let restored = !Arc::ptr_eq(&old, &active);
+            for (name, before, current) in observation_pairs(&active, &scan.files) {
                 let skill = name.split('/').next().unwrap();
                 ensure!(
-                    !scan.skipped.contains(&skill.to_lowercase()),
+                    scan.skipped.is_empty() || !scan.skipped.contains(&skill.to_lowercase()),
                     msg("error.skill_link").with(name)
                 );
-                if held.contains(skill) {
+                let before = if restored { old.get(name) } else { before };
+                if current == before || held.contains(skill) {
                     continue;
                 }
+                let parent = self.ledger.catalog.get(name);
                 let synced = parent.and_then(|p| p.value.as_ref());
-                if current == old.get(name)
-                    || self.scanner.matches_target(&self.objects, current, synced)
-                {
+                if self.scanner.matches_target(&self.objects, current, synced) {
                     continue;
                 }
                 // 除外中に追加した同期先では、ほかのスキルだけに観測がある。
                 // 削除後の再作成は、新しい同期先で初めて見た場合だけ初回コピーとする。
-                if !old.contains_key(name)
+                if before.is_none()
                     && let (Some(previous), Some(blob)) = (parent, current)
                     && (attached
                         || deferred.is_some_and(|skills| skills.contains(skill))
@@ -522,9 +692,9 @@ impl Engine {
                     continue;
                 }
                 let based_on_synced =
-                    text::equivalent(&self.objects, old.get(name), synced).then_some(name.as_str());
+                    text::equivalent(&self.objects, before, synced).then_some(name.as_str());
                 let mut edit = Version::edit(parent, &actor, current.cloned(), based_on_synced)?;
-                if old.contains_key(name) && based_on_synced.is_none() {
+                if before.is_some() && based_on_synced.is_none() {
                     // 書き込みの中断後は、台帳だけが先の版に進んでいることがある。
                     // この同期先が見ていない変更は引き継がず、並行した編集として扱う。
                     edit.clock.retain(|writer, _| writer == &actor);
@@ -573,15 +743,14 @@ impl Engine {
         if let Some(request) = restore {
             self.restore(&mut next, request)?;
         }
-        validate(&next.catalog)?;
-        let mut removed: Vec<_> = self
-            .ledger
-            .catalog
-            .iter()
-            .filter_map(|(p, v)| {
+        validate_if_changed(&mut self.validated_catalog, &next.catalog)?;
+        let catalog_changed = !Arc::ptr_eq(&self.ledger.catalog, &next.catalog);
+        let mut removed = Vec::new();
+        if catalog_changed {
+            removed.extend(self.ledger.catalog.iter().filter_map(|(p, v)| {
                 (v.value.is_some() && next.catalog[p].value.is_none()).then_some(p)
-            })
-            .collect();
+            }));
+        }
         // 初回同期の保留中は、ローカルのファイルがカタログに未登録でも
         // 一括削除の件数に含める。
         if !held.is_empty() {
@@ -597,13 +766,15 @@ impl Engine {
             removed.sort_unstable();
             removed.dedup();
         }
-        let active = self
-            .ledger
-            .catalog
-            .values()
-            .filter(|v| v.value.is_some())
-            .count();
-        if removed.len() >= 10 && removed.len() * 5 > active {
+        if removed.len() >= 10
+            && removed.len() * 5
+                > self
+                    .ledger
+                    .catalog
+                    .values()
+                    .filter(|v| v.value.is_some())
+                    .count()
+        {
             let token = deletion_token(&removed)?;
             if approval != Some(&token) {
                 self.pending_delete = Some((token, removed.len()));
@@ -612,9 +783,11 @@ impl Engine {
         }
         // 反映予定のカタログと書き込み前の状態を一緒に記録する。
         // 書き込みの途中で停止しても次のスキャンで復旧できる。
-        let mut operation = (!Arc::ptr_eq(&self.ledger.catalog, &next.catalog))
-            .then(|| self.scanner.activity.begin());
-        self.commit(next)?;
+        let mut operation = catalog_changed.then(|| self.scanner.activity.begin());
+        // 保存しなかった世代には前回の差分が残り得る。追記せず台帳全体で確定する。
+        let mut applied = self
+            .commit(next)?
+            .then(|| observations::Applied::new(&self.ledger));
         let mut finished = self.ledger.clone();
         let waiting: BTreeSet<_> = self.ledger.pending().map(|s| s.name.as_str()).collect();
         let mut changed = 0;
@@ -633,10 +806,9 @@ impl Engine {
                     && !scan.files.contains_key(*name)
             });
             for (name, version) in new_markers.chain(targets) {
-                if waiting.contains(name.split('/').next().unwrap())
-                    || scan
-                        .skipped
-                        .contains(&name.split('/').next().unwrap().to_lowercase())
+                let skill = name.split('/').next().unwrap();
+                if waiting.contains(skill)
+                    || (!scan.skipped.is_empty() && scan.skipped.contains(&skill.to_lowercase()))
                 {
                     continue;
                 }
@@ -647,7 +819,7 @@ impl Engine {
                     continue;
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());
-                changed += install(
+                let count = install(
                     &scan.paths,
                     &self.objects,
                     name,
@@ -655,9 +827,91 @@ impl Engine {
                     &self.ledger.catalog,
                 )
                 .with_context(|| msg("error.write_pending").with(name))?;
+                changed += count;
+                // 親の置換に伴う子の削除や大文字小文字の変更も、全体保存なら漏れない。
+                if let Some(record) = &mut applied
+                    && (count != 1 || !record.record_install(root, name))
+                {
+                    applied = None;
+                }
             }
         }
-        self.commit(finished)?;
+        if changed > 0 {
+            if let Some(record) = applied {
+                record.save(&self.data)?;
+                self.ledger = finished;
+            } else {
+                self.commit(finished)?;
+            }
+        }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+    use crate::model::{Blob, SkillConflict, SkillCopy, Source};
+
+    #[test]
+    fn archive_retry_preserves_history_and_pending_conflicts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path().join("data");
+        let mut engine = Engine::open(&data, &[temp.path().join("root")])?;
+        let mut history: Vec<_> = (0..2049)
+            .map(|when| Backup {
+                path: format!("skill-{when}/SKILL.md"),
+                blob: Blob {
+                    hash: "a".repeat(64),
+                    size: 1,
+                    executable: false,
+                },
+                when,
+                conflict: false,
+                reason: None,
+                merged: false,
+                skill: None,
+            })
+            .collect();
+        let first = &mut history[0];
+        first.conflict = true;
+        first.skill = Some(Arc::new(SkillConflict {
+            id: "b".repeat(64),
+            name: "skill-0".into(),
+            copies: vec![SkillCopy {
+                source: Source::Synced,
+                files: [(first.path.clone(), first.blob.clone())].into(),
+                modified: Default::default(),
+            }],
+            selected: None,
+            pending: Some(Catalog::new()),
+        }));
+
+        let mut next = engine.ledger.clone();
+        next.history = Arc::new(history[..2048].to_vec());
+        engine.commit(next.clone())?;
+        let previous = engine.ledger.clone();
+        next.history = Arc::new(history);
+
+        // 従来の JSON とファイル名を求め、永続化する段階で失敗させる。
+        let archive = data.join("archive");
+        let expected = serde_json::to_vec(&next.history[1..1025])?;
+        let path = archive.join(format!("{}.json", blake3::hash(&expected)));
+        fs::create_dir_all(&path)?;
+        assert!(engine.commit(next.clone()).is_err());
+        assert!(engine.ledger == previous);
+        assert!(read_ledger(&data)? == Some(previous));
+        assert_eq!(fs::read_dir(&archive)?.count(), 1);
+
+        fs::rename(&path, data.join("blocked"))?;
+        engine.commit(next.clone())?;
+        engine.commit(next.clone())?;
+        assert_eq!(fs::read_dir(&archive)?.count(), 1);
+        assert_eq!(fs::read(path)?, expected);
+        let saved = read_ledger(&data)?.unwrap();
+        assert!(saved == engine.ledger);
+        assert_eq!(saved.history[0], next.history[0]);
+        assert_eq!(saved.history[1..], next.history[1025..]);
+        Ok(())
     }
 }

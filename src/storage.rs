@@ -18,6 +18,12 @@ pub mod management;
 
 pub const MAX_SIZE: u64 = 512 << 20;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BODY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CAPTURE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
     {
@@ -340,6 +346,8 @@ impl BodyCache {
                     Some(check) if check.modified == modified && check.len == len => *check,
                     _ => {
                         ensure!(len <= MAX_SIZE, msg("error.file_limit"));
+                        #[cfg(test)]
+                        BODY_CHECKS.set(BODY_CHECKS.get() + 1);
                         let mut input = BodyReader {
                             file: File::open(&path)?,
                             hasher: hash_files.then(blake3::Hasher::new),
@@ -644,6 +652,19 @@ impl Scanner {
         self.bodies.0.clear();
     }
 
+    pub fn invalidate_skills(&mut self, roots: &[PathBuf], keys: &BTreeSet<String>) {
+        // 表記やコピーの有無が変わった場合も、選択したスキルの古い判定を残さない。
+        let keep = |path: &Path| {
+            roots
+                .iter()
+                .find_map(|root| path.strip_prefix(root).ok()?.iter().next())
+                .is_some_and(|name| !keys.contains(&skill_key(&name.to_string_lossy())))
+        };
+        self.cache.retain(|path, _| keep(path));
+        self.bodies.0.retain(|path, _| keep(path));
+        // 改行の比較はパスに依存しないため、内容が同じなら再利用できる。
+    }
+
     // 改行コードだけが異なるファイルはスキャン後もそのまま残る。
     // 一致を確認した組み合わせを内容ごとに記録し、次回の比較を省く。
     pub fn matches_target(
@@ -866,6 +887,8 @@ impl Scanner {
             !linked(&after) && after.len() == meta.len() && after.modified()? == modified,
             msg("error.saving").with(path.display())
         );
+        #[cfg(test)]
+        CAPTURE_MISSES.set(CAPTURE_MISSES.get() + 1);
         self.cache.insert(path.into(), (modified, blob.clone()));
         Ok(blob)
     }
