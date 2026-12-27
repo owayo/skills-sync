@@ -202,7 +202,7 @@ pub(super) fn combine(
     if !objects.join(&blob.hash).try_exists()? {
         let mut file = NamedTempFile::new_in(objects)?;
         file.write_all(merged.as_bytes())?;
-        seal(file, objects, &blob, &blob.hash)?;
+        drop(seal(file, objects, &blob, &blob.hash)?);
     }
     Ok(Some(blob))
 }

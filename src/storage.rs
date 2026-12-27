@@ -612,14 +612,13 @@ pub fn verify_object(objects: &Path, blob: &Blob) -> Result<()> {
     Ok(())
 }
 
-pub fn seal(file: NamedTempFile, objects: &Path, blob: &Blob, hash: &str) -> Result<()> {
+pub fn seal(file: NamedTempFile, objects: &Path, blob: &Blob, hash: &str) -> Result<File> {
     ensure!(
         file.as_file().metadata()?.len() == blob.size && hash == blob.hash,
         msg("error.verification")
     );
     file.as_file().sync_data()?;
-    file.persist(objects.join(&blob.hash))?;
-    Ok(())
+    Ok(file.persist(objects.join(&blob.hash))?)
 }
 
 #[derive(Default)]
@@ -874,7 +873,7 @@ impl Scanner {
             let mut temp = NamedTempFile::new_in(objects)?;
             io::copy(&mut File::open(path)?.take(MAX_SIZE + 1), &mut temp)?;
             let copied = digest(temp.reopen()?)?;
-            seal(temp, objects, &blob, &copied)?;
+            drop(seal(temp, objects, &blob, &copied)?);
         } else if checked_hash.is_some() {
             // 既存のオブジェクトは一時ファイルを作らず、元の本文で変更を検出する。
             ensure!(
@@ -1050,6 +1049,11 @@ pub fn install(
     }
     observed.insert(relative.to_owned(), blob.clone());
     Ok(changed)
+}
+
+#[cfg(test)]
+pub(crate) fn digest_bytes() -> u64 {
+    capture_tests::DIGEST_BYTES.get()
 }
 
 #[cfg(test)]

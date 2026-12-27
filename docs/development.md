@@ -42,6 +42,8 @@ Run `make` to list every target. Releases are published from GitHub Actions (**A
 
 ## Local installation and testing
 
+The debug and test builds optimize BLAKE3 so verifying large files takes less time while the other computer waits. To test a 240 MiB transfer between two local peers in temporary folders, run `mise exec -- cargo test --locked stream_large_file -- --ignored`. This benchmark runs separately from `make ci`.
+
 Run `make test-install` to test installation, update and removal in a temporary folder. To use the Rust toolchain on your PATH, run `make SYSTEM_TOOLS=1 build`.
 
 `make install`, `make run` and `make dev` prepare the new build before asking the app at the selected destination to quit. They wait for it to exit before replacing it and launch the new build automatically, including on first install.

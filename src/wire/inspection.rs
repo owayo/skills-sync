@@ -25,6 +25,39 @@ struct Stamp {
 impl Stamp {
     fn read(path: &Path, blob: &Blob) -> Result<Self> {
         let meta = path.symlink_metadata()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            use windows::Win32::Storage::FileSystem::{
+                FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            };
+            ensure!(
+                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                msg("error.verification")
+            );
+            let file = File::options()
+                .access_mode(FILE_READ_ATTRIBUTES.0)
+                .open(path)?;
+            Self::from_handle(&file, blob)
+        }
+        #[cfg(not(windows))]
+        Self::from_metadata(&meta, blob)
+    }
+
+    fn from_handle(file: &File, blob: &Blob) -> Result<Self> {
+        Self::from_metadata(
+            &file.metadata()?,
+            blob,
+            #[cfg(windows)]
+            windows_identity(file),
+        )
+    }
+
+    fn from_metadata(
+        meta: &fs::Metadata,
+        blob: &Blob,
+        #[cfg(windows)] identity: Option<(u64, u128, i128)>,
+    ) -> Result<Self> {
         ensure!(
             meta.is_file() && meta.len() == blob.size && blob.size <= MAX_SIZE,
             msg("error.verification")
@@ -40,21 +73,6 @@ impl Stamp {
                 u128::from(meta.ino()),
                 changed,
             ))
-        };
-        #[cfg(windows)]
-        let identity = {
-            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            use windows::Win32::Storage::FileSystem::{
-                FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            };
-            ensure!(
-                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                msg("error.verification")
-            );
-            let file = File::options()
-                .access_mode(FILE_READ_ATTRIBUTES.0)
-                .open(path)?;
-            windows_identity(&file)
         };
         #[cfg(not(any(unix, windows)))]
         let identity = None;
@@ -159,6 +177,22 @@ pub(super) struct Inspection<'a> {
 }
 
 impl Inspection<'_> {
+    // seal が検証したファイルそのものを記録する。パスを開き直すと差し替えを見逃す。
+    pub(super) fn received(&mut self, file: &File, blob: &Blob) -> Result<()> {
+        let stamp = Stamp::from_handle(file, blob)?;
+        if stamp.identity.is_some() {
+            self.staged.insert(
+                blob.hash.clone(),
+                Entry {
+                    stamp,
+                    marker: None,
+                    helper: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn remember(&self, blob: &Blob, entry: Entry) {
         if entry.stamp.identity.is_none() {
             return;
@@ -183,13 +217,12 @@ impl Inspection<'_> {
         } else {
             self.staged.get(&blob.hash).copied()
         };
-        let mut entry = previous
-            .filter(|old| stamp.identity.is_some() && old.stamp == stamp)
-            .unwrap_or(Entry {
-                stamp,
-                marker: None,
-                helper: None,
-            });
+        let verified = previous.filter(|old| stamp.identity.is_some() && old.stamp == stamp);
+        let mut entry = verified.unwrap_or(Entry {
+            stamp,
+            marker: None,
+            helper: None,
+        });
         let result = if marker_name(path).is_some() {
             &mut entry.marker
         } else {
@@ -202,7 +235,10 @@ impl Inspection<'_> {
         #[cfg(test)]
         self.scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        verify_object(dir, blob)?;
+        // 同じ検証済みファイルでも、役割が変わったときの本文検査は省かない。
+        if verified.is_none() {
+            verify_object(dir, blob)?;
+        }
         let hit = self.rules.file_match(path, File::open(&file)?)?.is_some();
         ensure!(
             stamp == Stamp::read(&file, blob)?,
@@ -220,14 +256,18 @@ impl Inspection<'_> {
     pub(super) fn install(&mut self, dir: &Path, blob: &Blob) -> Result<()> {
         let file = dir.join(&blob.hash);
         let target = self.objects.join(&blob.hash);
-        let checked = self.staged.remove(&blob.hash);
-        if let Some(entry) = checked {
+        let mut checked = self.staged.remove(&blob.hash);
+        if let Some(entry) = checked
+            && Stamp::read(&file, blob)? != entry.stamp
+        {
+            // 書き込み用ハンドルを閉じたときに更新時刻が確定する環境では再検証する。
+            // 本文検査後の差し替えはそのまま受け入れない。
             ensure!(
-                Stamp::read(&file, blob)? == entry.stamp,
+                entry.marker.is_none() && entry.helper.is_none(),
                 msg("error.verification")
             );
+            checked = None;
         }
-        // 本文検査の対象外だったときや同一性が不明なときも、移動前に内容を確認する。
         if checked.is_none_or(|entry| entry.stamp.identity.is_none()) {
             verify_object(dir, blob)?;
         }
@@ -315,6 +355,52 @@ mod tests {
                 .blocked(objects, MARKER, &helper)?
         );
         assert_eq!(other.scans.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn received_files_reuse_the_stream_digest_but_check_the_body_and_identity() -> Result<()> {
+        use crate::storage::{digest_bytes, seal};
+        use std::io::Write;
+
+        let root = tempfile::tempdir()?;
+        let staged = tempfile::tempdir_in(root.path())?;
+        let cache = InspectionCache::default();
+        let mut rules = Exclusions::default();
+        rules.save_rule(None, Target::Body, "private")?;
+        let mut check = cache.begin(&rules, root.path());
+        let bytes = b"private";
+        let blob = Blob {
+            hash: blake3::hash(bytes).to_hex().to_string(),
+            size: bytes.len() as u64,
+            executable: false,
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(staged.path())?;
+        temp.write_all(bytes)?;
+        let handle = seal(temp, staged.path(), &blob, &blob.hash)?;
+        let sealed = Stamp::from_handle(&handle, &blob)?;
+        check.received(&handle, &blob)?;
+        drop(handle);
+        let file = staged.path().join(&blob.hash);
+        let stamp = Stamp::read(&file, &blob)?;
+        let stable = sealed.identity.is_some() && sealed == stamp;
+        let before = digest_bytes();
+        assert!(!check.blocked(staged.path(), "sample/help", &blob)?);
+        assert!(check.blocked(staged.path(), MARKER, &blob)?);
+        if stable {
+            assert_eq!(digest_bytes(), before);
+        }
+        let modified = file.metadata()?.modified()?;
+        fs::rename(&file, staged.path().join("original"))?;
+        fs::write(&file, b"changed")?;
+        File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(modified)?;
+        assert!(check.blocked(staged.path(), MARKER, &blob).is_err());
+        assert!(digest_bytes() >= before + blob.size);
+        assert!(check.install(staged.path(), &blob).is_err());
+        assert!(!root.path().join(&blob.hash).exists());
         Ok(())
     }
 
