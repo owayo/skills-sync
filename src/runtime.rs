@@ -400,14 +400,16 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
-        let (sender, _) = self.channel.as_ref().context(msg("error.stopped"))?;
+        let (sender, thread) = self.channel.as_ref().context(msg("error.stopped"))?;
         sender.send(command)?;
+        thread.thread().unpark();
         Ok(())
     }
 
     pub fn stop(&mut self) {
         if let Some((sender, thread)) = self.channel.take() {
             drop(sender);
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -521,6 +523,7 @@ fn run(
     engine.conflict_mode = settings.conflict_mode;
     let events = Arc::new(Mutex::new(Changes::default()));
     let notifications = events.clone();
+    let worker = thread::current();
     // 連続する通知は一度のスキャンにまとめる。通知の欠落や再帰監視に
     // 対応しないボリュームを考慮し、定期スキャンも続ける。
     let roots = engine.roots.clone();
@@ -530,7 +533,13 @@ fn run(
     let _watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let change = Changes::event(&roots, &excluded, event);
         if change.pending() {
-            notifications.lock().unwrap().merge(change);
+            let mut pending = notifications.lock().unwrap();
+            let wake = !pending.pending();
+            pending.merge(change);
+            drop(pending);
+            if wake {
+                worker.unpark();
+            }
         }
     })
     .and_then(|mut watcher| {
@@ -545,7 +554,7 @@ fn run(
         settings,
         engine,
         network_key,
-        || poll_input(commands, &events),
+        |wait| poll_input(commands, &events, wait),
         Instant::now,
         |report| {
             *output.lock().unwrap() = Some(report.clone());
@@ -556,9 +565,25 @@ fn run(
 fn poll_input(
     commands: &Receiver<Command>,
     events: &Mutex<Changes>,
+    wait: Duration,
 ) -> (Result<Command, mpsc::RecvTimeoutError>, Changes) {
-    let command = commands.recv_timeout(Duration::from_millis(100));
-    (command, std::mem::take(&mut *events.lock().unwrap()))
+    // unpark は待機直前に届いても次の park を解除する。先に届いた依頼も取りこぼさない。
+    let read = || {
+        (
+            commands.recv_timeout(Duration::ZERO),
+            std::mem::take(&mut *events.lock().unwrap()),
+        )
+    };
+    let input = read();
+    if !wait.is_zero()
+        && matches!(input.0, Err(mpsc::RecvTimeoutError::Timeout))
+        && !input.1.pending()
+    {
+        thread::park_timeout(wait);
+        read()
+    } else {
+        input
+    }
 }
 
 pub(crate) fn reconcile_updates(
@@ -590,7 +615,7 @@ fn sync_loop(
     settings: &Settings,
     mut engine: Engine,
     network_key: Option<[u8; 32]>,
-    mut poll: impl FnMut() -> (Result<Command, mpsc::RecvTimeoutError>, Changes),
+    mut poll: impl FnMut(Duration) -> (Result<Command, mpsc::RecvTimeoutError>, Changes),
     clock: impl Fn() -> Instant,
     mut notify: impl FnMut(&Report),
 ) -> Settings {
@@ -607,6 +632,7 @@ fn sync_loop(
     let mut manual = settings.manual;
     let mut pending = BTreeMap::new();
     let mut due = clock();
+    let mut wake = due;
     let mut changes = Changes::default();
     let mut scanned = false;
     let mut first_change = None;
@@ -616,7 +642,12 @@ fn sync_loop(
     let mut restore_error = None;
     let mut approval = None;
     loop {
-        let (command, changed) = poll();
+        let mut wait = wake.saturating_duration_since(clock());
+        // 受信ソケットの確認だけは従来の応答間隔を守る。
+        if network.is_some() {
+            wait = wait.min(Duration::from_millis(100));
+        }
+        let (command, changed) = poll(wait);
         match command {
             Ok(Command::Configure(next)) if settings.can_keep_worker(&next) => {
                 let mode_changed = engine.conflict_mode != next.conflict_mode;
@@ -725,6 +756,7 @@ fn sync_loop(
                 .min(due.max(first) + MAX_DEFER)
         });
         if clock() < scan_at {
+            wake = scan_at;
             continue;
         }
         first_change = None;
@@ -800,6 +832,7 @@ fn sync_loop(
         } else if !limited {
             due = clock() + Duration::from_secs(30);
         }
+        wake = due;
     }
 }
 
@@ -845,7 +878,12 @@ mod tests {
                     &settings,
                     engine,
                     None,
-                    || poll_input(&commands, &events),
+                    |wait| {
+                        (
+                            commands.recv_timeout(wait),
+                            std::mem::take(&mut *events.lock().unwrap()),
+                        )
+                    },
                     Instant::now,
                     |report| {
                         let _ = output.send(report.clone());
@@ -899,7 +937,7 @@ mod tests {
             &settings,
             engine,
             None,
-            || {
+            |_| {
                 let Some((at, changed, command)) = inputs.next() else {
                     return (
                         Err(mpsc::RecvTimeoutError::Disconnected),
@@ -922,6 +960,41 @@ mod tests {
             },
         );
         scans
+    }
+
+    #[test]
+    fn parked_worker_wakes_for_changes_commands_and_shutdown() {
+        let events = Arc::new(Mutex::new(Changes::default()));
+        let pending = events.clone();
+        let (send, commands) = mpsc::channel();
+        let (ready, waiting) = mpsc::channel();
+        let join = thread::spawn(move || {
+            loop {
+                let (cmd, change) = poll_input(&commands, &pending, Duration::from_secs(30));
+                if change.pending() {
+                    ready.send("event").unwrap();
+                }
+                match cmd {
+                    Ok(Command::Scan) => ready.send("scan").unwrap(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    _ => {}
+                }
+            }
+            ready.send("stopped").unwrap();
+        });
+        let mut worker = Worker {
+            channel: Some((send, join)),
+            activity: Default::default(),
+            reports: Default::default(),
+        };
+        events.lock().unwrap().all = true;
+        worker.channel.as_ref().unwrap().1.thread().unpark();
+        let next = || waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), "event");
+        worker.send(Command::Scan).unwrap();
+        assert_eq!(next(), "scan");
+        worker.stop();
+        assert_eq!(next(), "stopped");
     }
 
     #[test]
@@ -958,13 +1031,21 @@ mod tests {
         let start = Instant::now();
         let elapsed = std::cell::Cell::new(0);
         let mut times = [0, 1000, 1950, 30000].into_iter();
+        let reports_pending = std::cell::Cell::new(false);
         let mut reports = Vec::new();
         sync_loop(
             &layout,
             &settings,
             engine,
             None,
-            || {
+            |wait| {
+                match elapsed.get() {
+                    0 if !reports_pending.get() => assert_eq!(wait, Duration::ZERO),
+                    0 => assert_eq!(wait, Duration::from_secs(30)),
+                    1000 => assert_eq!(wait, Duration::from_millis(950)),
+                    1950 => assert_eq!(wait, Duration::from_millis(28050)),
+                    _ => {}
+                }
                 let Some(at) = times.next() else {
                     return (
                         Err(mpsc::RecvTimeoutError::Disconnected),
@@ -984,6 +1065,7 @@ mod tests {
             || start + Duration::from_millis(elapsed.get()),
             |report| {
                 assert!(report.error.is_none(), "{:?}", report.error);
+                reports_pending.set(true);
                 reports.push(elapsed.get());
                 if elapsed.get() == 1950 {
                     assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"updated");
