@@ -214,6 +214,18 @@ impl Rows {
     }
 }
 
+fn apply_hits(settings: &mut Settings, roots: &[std::path::PathBuf], scanned: Exclusions) -> bool {
+    let current = &mut settings.excluded_skills;
+    if settings.folders != roots
+        || current.rules() != scanned.rules()
+        || current.exclude_invisible != scanned.exclude_invisible
+    {
+        return false;
+    }
+    current.body_hits = scanned.body_hits;
+    true
+}
+
 pub(super) struct Manager {
     rows: Rows,
     list: ListState,
@@ -289,16 +301,19 @@ impl Manager {
             if let Err(e) = BodyCache::default().resolve_rules(&roots, &mut excluded, None) {
                 error = Some(format!("{e:#}"));
             }
-            (skills, error, excluded.body_hits)
+            (skills, error, roots, excluded)
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let (mut skills, error, hits) = scan.await;
+            let (mut skills, error, roots, excluded) = scan.await;
             let _ = this.update(cx, |view, cx| {
                 if let Ok(app) = &mut view.0
                     && let Some(manager) = &mut app.manager
                 {
                     manager.loading = None;
-                    app.settings.excluded_skills.body_hits = hits;
+                    if !apply_hits(&mut app.settings, &roots, excluded) {
+                        manager.request_refresh();
+                        return;
+                    }
                     let rows = &mut manager.rows;
                     // すべてのコピーが変わっていない行だけ、選択状態を引き継ぐ。
                     let mut selected = BTreeSet::new();
@@ -1753,4 +1768,27 @@ fn keyword_rules_filter_selections() {
     assert!(restored.matches("review"));
     assert!(!restored.matches("my-draft"));
     assert_eq!(restored.names().len(), 0);
+}
+
+#[test]
+fn management_ignores_results_for_old_folders_or_rules() {
+    let mut settings = Settings::default();
+    let roots = vec!["skills".into()];
+    let mut scanned = settings.excluded_skills.clone();
+    scanned.body_hits = Arc::new([("review".into(), RuleMatch::Invisible)].into());
+
+    assert!(!apply_hits(&mut settings, &roots, scanned.clone()));
+    settings.folders = roots.clone();
+    settings.excluded_skills.exclude_invisible = false;
+    assert!(!apply_hits(&mut settings, &roots, scanned.clone()));
+    settings.excluded_skills.exclude_invisible = true;
+    settings
+        .excluded_skills
+        .save_rule(None, Target::Body, "keyword")
+        .unwrap();
+    assert!(!apply_hits(&mut settings, &roots, scanned.clone()));
+    assert!(settings.excluded_skills.body_hits.is_empty());
+    settings.excluded_skills.remove_rule(0);
+    assert!(apply_hits(&mut settings, &roots, scanned));
+    assert!(settings.excluded_skills.matches("review"));
 }
