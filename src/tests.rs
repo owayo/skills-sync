@@ -3682,6 +3682,85 @@ fn sync_guard_safe_mode_holds_initial_copies_and_unordered_edits_on_both_peers()
 }
 
 #[test]
+fn pending_peer_skips_repeated_catalogs_after_reconciliation() {
+    for invisible in [true, false] {
+        let (mut a, mut b) = (Pc::new(), Pc::new());
+        for pc in [&mut a, &mut b] {
+            pc.engine.scanner.excluded.exclude_invisible = invisible;
+        }
+        a.write(0, MARKER, "original");
+        a.write(0, "other/SKILL.md", "unchanged");
+        a.scan();
+        sync(&mut a, &mut b);
+        a.write(0, MARKER, "left change");
+        a.write(1, MARKER, "right change");
+        a.scan();
+        assert_eq!(a.engine.ledger.pending().count(), 1);
+        let local = a.snapshot();
+        let peer = Arc::new(b.snapshot());
+        assert!(!local.catalog.contains_key(MARKER));
+        let (left, right) = pair_snapshots(&a, &b, &local, peer.clone(), true);
+        let update = left.unwrap();
+        assert!(right.unwrap().remote.is_none());
+        assert!(update.remote.is_some());
+        let mut pending = std::collections::BTreeMap::from([(update.hello.id.clone(), update)]);
+        assert_eq!(
+            runtime::reconcile_updates(&mut a.engine, &mut pending, None, None).unwrap(),
+            0
+        );
+        assert!(local.is_current(&a.engine));
+        assert!(pending.is_empty());
+        a.engine.scanner.activity.take_active();
+        b.engine.scanner.activity.take_active();
+        for _ in 0..2 {
+            let (left, right) = pair_snapshots(&a, &b, &local, peer.clone(), true);
+            assert!(left.unwrap().remote.is_none());
+            assert!(right.unwrap().remote.is_none());
+            assert!(!a.engine.scanner.activity.take_active());
+            assert!(!b.engine.scanner.activity.take_active());
+        }
+
+        // 相手の編集を取り込む際、台帳を保存できなければ既知にしない。
+        b.write(0, MARKER, "peer change");
+        b.scan();
+        let peer = Arc::new(b.snapshot());
+        let (left, right) = pair_snapshots(&a, &b, &local, peer.clone(), true);
+        right.unwrap();
+        let update = left.unwrap();
+        assert!(update.remote.is_some());
+        pending.insert(update.hello.id.clone(), update);
+        let ledger = a.engine.data.join("ledger.json");
+        let saved = a.engine.data.join("saved.json");
+        fs::rename(&ledger, &saved).unwrap();
+        fs::create_dir(&ledger).unwrap();
+        assert!(runtime::reconcile_updates(&mut a.engine, &mut pending, None, None).is_err());
+        assert_eq!(pending.len(), 1);
+        fs::remove_dir(&ledger).unwrap();
+        fs::rename(&saved, &ledger).unwrap();
+        let (left, right) = pair_snapshots(&a, &b, &local, peer, true);
+        assert!(left.unwrap().remote.is_some());
+        right.unwrap();
+        runtime::reconcile_updates(&mut a.engine, &mut pending, None, None).unwrap();
+
+        // 配信用の版が同じでも、保留候補に変化があれば再評価する。
+        assert_eq!(local.hello.digest, a.snapshot().hello.digest);
+        assert!(!local.is_current(&a.engine));
+        let event = a.engine.ledger.pending().next().unwrap();
+        let edit = b.engine.ledger.catalog[MARKER].value.as_ref();
+        assert!(
+            event
+                .copies
+                .iter()
+                .any(|copy| copy.files.get(MARKER) == edit)
+        );
+        let choice = choose(&a, 0);
+        a.engine.reconcile_sources([], Some(&choice), None).unwrap();
+        sync(&mut a, &mut b);
+        b.check(MARKER, b"left change");
+    }
+}
+
+#[test]
 fn sync_guard_ordered_rollback_is_private_until_selected() {
     let (mut a, mut b) = (Pc::new(), Pc::new());
     for text in ["old\n", "new\n"] {

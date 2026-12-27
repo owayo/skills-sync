@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use snow::{Builder, TransportState};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::File,
     io::{Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -19,9 +19,12 @@ use tempfile::NamedTempFile;
 use crate::{
     activity::Activity,
     engine::Engine,
-    model::{Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
+    model::{Backup, Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
     storage::{marker_name, remove_excluded, seal},
 };
+
+mod inspection;
+pub(crate) use inspection::InspectionCache;
 
 const CHUNK: usize = 60 * 1024;
 const MAX_MESSAGE: usize = 16 << 20;
@@ -55,14 +58,26 @@ impl Hello {
 pub struct Snapshot {
     pub hello: Hello,
     // 変更のないスナップショットを作り直さずに済むよう、絞り込み前の参照を保持する。
-    pub source: Arc<Catalog>,
+    source: Arc<Catalog>,
+    // 保留中の版は配信用カタログに含まれず、履歴だけが変わることがある。
+    history: Weak<Vec<Backup>>,
     pub catalog: Arc<Catalog>,
+    catalog_len: usize,
+    sending: Mutex<Weak<Vec<u8>>>,
+    offered: OnceLock<BTreeSet<String>>,
     pub objects: PathBuf,
     pub(crate) excluded: Exclusions,
-    seen: Mutex<BTreeMap<String, String>>,
+    inspections: Arc<InspectionCache>,
+    seen: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Snapshot {
+    pub fn is_current(&self, engine: &Engine) -> bool {
+        Arc::ptr_eq(&self.source, &engine.ledger.catalog)
+            && self.history.ptr_eq(&Arc::downgrade(&engine.ledger.history))
+            && self.excluded == engine.scanner.excluded
+    }
+
     pub fn from_engine(engine: &Engine, name: String) -> Result<Self> {
         // 保留中の暫定結果は第三の端末を経由する場合も含め、配信しない。
         let mut catalog = engine.ledger.catalog.clone();
@@ -72,7 +87,7 @@ impl Snapshot {
                 .retain(|path, _| !held.contains(path.split('/').next().unwrap()));
         }
         let excluded = engine.scanner.excluded.clone();
-        let selective = Some(!excluded.is_empty());
+        let selective = Some(!excluded.is_empty() || !held.is_empty());
         let mut hash = blake3::Hasher::new();
         serde_json::to_writer(&mut hash, &catalog)?;
         ensure!(
@@ -91,17 +106,67 @@ impl Snapshot {
                 marker_first: Some(excluded.has_body_rules()),
             },
             source: engine.ledger.catalog.clone(),
+            history: Arc::downgrade(&engine.ledger.history),
             catalog,
+            catalog_len: hash.count() as usize,
+            sending: Mutex::default(),
+            offered: OnceLock::new(),
             objects: engine.objects.clone(),
             excluded,
-            seen: Mutex::default(),
+            inspections: engine.inspections.clone(),
+            seen: Arc::default(),
         })
+    }
+
+    fn catalog_json(&self) -> Result<Arc<Vec<u8>>> {
+        // 同時に送信する間だけ同じバイト列を使う。最後の送信後はバッファを手放す。
+        let mut sending = self.sending.lock().unwrap();
+        if let Some(bytes) = sending.upgrade() {
+            return Ok(bytes);
+        }
+        let mut bytes = Vec::with_capacity(self.catalog_len);
+        serde_json::to_writer(&mut bytes, &self.catalog)?;
+        let bytes = Arc::new(bytes);
+        *sending = Arc::downgrade(&bytes);
+        Ok(bytes)
+    }
+
+    fn file_request(&self, requested: BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
+        if requested.is_empty() {
+            return Ok(None);
+        }
+        // 保留中の版や履歴のハッシュは要求できない。本文と補助ファイルで索引を共有する。
+        let offered = self.offered.get_or_init(|| {
+            self.catalog
+                .values()
+                .filter_map(|v| v.value.as_ref().map(|b| b.hash.clone()))
+                .collect()
+        });
+        ensure!(
+            requested
+                .iter()
+                .all(|hash| valid_hash(hash) && offered.contains(hash)),
+            msg("error.unknown_file")
+        );
+        Ok(Some(requested))
     }
 }
 
 pub struct Update {
     pub hello: Hello,
     pub remote: Option<Catalog>,
+    // 配信中の版が切り替わっても、受信に使った版だけを更新する。
+    seen: Arc<Mutex<BTreeMap<String, String>>>,
+}
+
+impl Update {
+    pub fn remember(&self) {
+        let mut seen = self.seen.lock().unwrap();
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.insert(self.hello.id.clone(), self.hello.digest.clone());
+    }
 }
 
 struct Connection {
@@ -188,7 +253,10 @@ impl Connection {
     }
 
     fn send_json(&mut self, data: &impl Serialize) -> Result<()> {
-        let encoded = serde_json::to_vec(data)?;
+        self.send_encoded(&serde_json::to_vec(data)?)
+    }
+
+    fn send_encoded(&mut self, encoded: &[u8]) -> Result<()> {
         ensure!(encoded.len() <= MAX_MESSAGE, msg("error.send_limit"));
         for chunk in encoded.chunks(CHUNK) {
             self.send(chunk)?;
@@ -213,7 +281,7 @@ impl Connection {
     }
 
     fn upload(&mut self, local: &Snapshot, marker_first: bool) -> Result<()> {
-        self.send_json(&local.catalog)?;
+        self.send_encoded(&local.catalog_json()?)?;
         if marker_first {
             self.send_files(local)?;
         }
@@ -221,18 +289,11 @@ impl Connection {
     }
 
     fn send_files(&mut self, local: &Snapshot) -> Result<()> {
-        let requested: BTreeSet<String> = self.receive_json()?;
-        let offered: BTreeSet<_> = local
-            .catalog
-            .values()
-            .filter_map(|v| v.value.as_ref().map(|b| &b.hash))
-            .collect();
+        let Some(requested) = local.file_request(self.receive_json()?)? else {
+            return Ok(());
+        };
         let mut chunk = vec![0; CHUNK];
         for hash in requested {
-            ensure!(
-                offered.contains(&hash) && valid_hash(&hash),
-                msg("error.unknown_file")
-            );
             let mut file = File::open(local.objects.join(hash))?;
             loop {
                 let n = file.read(&mut chunk)?;
@@ -258,6 +319,7 @@ impl Connection {
         // 対応する相手からは先に本文を取得し、除外したスキルの補助ファイルは要求しない。
         // 旧版との一括転送でも、検査が終わるまでどのファイルも保存領域へ移さない。
         let staged = tempfile::tempdir_in(&local.objects)?;
+        let mut inspection = local.inspections.begin(&local.excluded, &local.objects);
         for markers_only in [true, false].into_iter().skip(usize::from(!marker_first)) {
             self.fetch(local, &catalog, staged.path(), markers_only)?;
             let mut blocked = BTreeSet::new();
@@ -272,17 +334,12 @@ impl Connection {
                 {
                     continue;
                 }
-                let file = staged.path().join(&blob.hash);
-                let file = if file.try_exists()? {
-                    file
+                let dir = if staged.path().join(&blob.hash).try_exists()? {
+                    staged.path()
                 } else {
-                    local.objects.join(&blob.hash)
+                    &local.objects
                 };
-                if local
-                    .excluded
-                    .file_match(path, File::open(file)?)?
-                    .is_some()
-                {
+                if inspection.blocked(dir, path, blob)? {
                     blocked.insert(skill_key(name));
                 }
             }
@@ -296,7 +353,7 @@ impl Connection {
             if let Some(blob) = &version.value {
                 let file = staged.path().join(&blob.hash);
                 if file.try_exists()? {
-                    fs::rename(file, local.objects.join(&blob.hash))?;
+                    inspection.install(staged.path(), blob)?;
                 }
             }
         }
@@ -371,20 +428,20 @@ pub fn exchange(
     // 旧版の接続元は応答直後に送信を始めるため、ダイジェストが
     // 一致しても応答前に切断する。認証済み端末の互換性の問題は
     // 一時的な接続障害と区別して報告する。
+    let mut update = Update {
+        hello,
+        remote: None,
+        seen: local.seen.clone(),
+    };
+    let hello = &update.hello;
     if !hello.compatible() {
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        return Ok(update);
     }
     if !client {
         conn.send_json(&local.hello)?;
     }
     if hello.digest == local.hello.digest {
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        return Ok(update);
     }
     // 除外条件が違うとダイジェストが一致しない。どちらの端末でも条件を
     // 変更できるので、転送を省く前に双方の状態を確認する。
@@ -402,10 +459,7 @@ pub fn exchange(
             reply
         };
         if known && peer_knows {
-            return Ok(Update {
-                hello,
-                remote: None,
-            });
+            return Ok(update);
         }
     }
     let _transfer = activity.begin();
@@ -425,18 +479,78 @@ pub fn exchange(
             .iter()
             .all(|(path, v)| local.catalog.get(path) == Some(v))
     {
-        let mut seen = local.seen.lock().unwrap();
-        if seen.len() >= 64 {
-            seen.clear();
-        }
-        seen.insert(hello.id.clone(), hello.digest.clone());
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        update.remember();
+    } else {
+        update.remote = Some(remote);
     }
-    Ok(Update {
-        hello,
-        remote: Some(remote),
-    })
+    Ok(update)
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_catalog_sends_share_json_only_while_in_use() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("local");
+        let mut engine = Engine::open(&root.path().join("state"), std::slice::from_ref(&folder))?;
+        std::fs::create_dir_all(folder.join("shared"))?;
+        std::fs::write(folder.join("shared/SKILL.md"), "body")?;
+        engine.reconcile([], None, None)?;
+        let snapshot = Snapshot::from_engine(&engine, "Test".into())?;
+
+        let first = snapshot.catalog_json()?;
+        let second =
+            std::thread::scope(|scope| scope.spawn(|| snapshot.catalog_json()).join().unwrap())?;
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, serde_json::to_vec(&snapshot.catalog)?);
+        assert_eq!(
+            blake3::hash(&first).to_hex().as_str(),
+            snapshot.hello.digest
+        );
+        let weak = Arc::downgrade(&first);
+        drop((first, second));
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn file_requests_share_only_the_published_hashes_and_skip_empty_rounds() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folders = [root.path().join("one"), root.path().join("two")];
+        let mut engine = Engine::open(&root.path().join("state"), &folders)?;
+        engine.conflict_mode = ConflictMode::Always;
+        for skill in ["shared", "held"] {
+            std::fs::create_dir_all(folders[0].join(skill))?;
+            std::fs::write(folders[0].join(skill).join("SKILL.md"), skill)?;
+        }
+        std::fs::write(folders[0].join("shared/helper"), "helper")?;
+        engine.reconcile([], None, None)?;
+        for (folder, text) in folders.iter().zip(["first", "second"]) {
+            std::fs::write(folder.join("held/SKILL.md"), text)?;
+        }
+        engine.scanner.invalidate();
+        engine.reconcile([], None, None)?;
+        let snapshot = Snapshot::from_engine(&engine, "Test".into())?;
+        let hash = |path: &str| snapshot.source[path].value.as_ref().unwrap().hash.clone();
+        assert!(!snapshot.catalog.contains_key("held/SKILL.md"));
+
+        assert!(snapshot.file_request(BTreeSet::new())?.is_none());
+        assert!(snapshot.offered.get().is_none());
+        let marker = hash("shared/SKILL.md");
+        let helper = hash("shared/helper");
+        assert!(snapshot.file_request([marker.clone()].into())?.is_some());
+        let index = snapshot.offered.get().unwrap();
+        assert_eq!(index, &BTreeSet::from([marker, helper.clone()]));
+        assert!(snapshot.file_request([helper.clone()].into())?.is_some());
+        assert!(std::ptr::eq(index, snapshot.offered.get().unwrap()));
+        assert!(
+            snapshot
+                .file_request([helper, hash("held/SKILL.md")].into())
+                .is_err()
+        );
+        assert!(snapshot.file_request(["invalid".into()].into()).is_err());
+        Ok(())
+    }
 }
