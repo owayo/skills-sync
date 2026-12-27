@@ -68,9 +68,9 @@ On Windows, run `target\release\skills-sync.exe`. On macOS, create `Skills Sync.
 sh packaging/bundle-macos.sh target/release/skills-sync
 ```
 
-You can also run the Desktop builds workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](../packaging/README.md) (Japanese).
+You can also run the CI workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](../packaging/README.md) (Japanese).
 
-Desktop builds reads the version from `Cargo.toml` on Linux. Once the version is available, both native builds can start while macOS quality checks are still queued or running. A failed quality check can therefore consume build time on both platforms. Installer packaging requires the checks and both builds to pass for the same revision.
+CI reads the version from `Cargo.toml` on Linux. Once the version is available, both native builds can start while macOS quality checks are still queued or running. A failed quality check can therefore consume build time on both platforms. Installer packaging requires the checks and both builds to pass for the same revision.
 
 ## Microsoft Store package
 
@@ -80,7 +80,7 @@ On Windows x64, [Cargo](../.cargo/config.toml) links the C runtime into the exec
 
 To build a submission package locally, set `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME` to Name, Publisher and PublisherDisplayName from [Product identity](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity). Run `make store` to write an unsigned MSIX to `dist/store/`.
 
-In the **Release** workflow, select `dry_run` to verify the test MSIX and both platforms' installers and archives without publishing. For the first release, leave `store` off and submit the MSIX from the `store-msix` artifact in Partner Center. After the first publication, select `store` on `main` to submit the new package and [English and Japanese listing text](../packaging/store/listings.toml) once the GitHub release has been verified. The job waits for handoff to certification. Partner Center controls when an approved version goes live.
+In **Release**, each `Package` job builds and verifies the archive and installer on the same runner. Select `dry_run` to check the test MSIX and both platforms’ packages and generate SHA-256 checksums. This skips publication and submission even though `store` defaults to on. For the first release, turn `store` off and submit the MSIX from the `store-msix` artifact in Partner Center. After the first publication, select `store` on `main` to submit the new package and [English and Japanese listing text](../packaging/store/listings.toml) once the GitHub release has been verified. The job waits for handoff to certification. Partner Center controls when an approved version goes live.
 
 ## Tests
 

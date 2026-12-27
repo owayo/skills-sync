@@ -1,0 +1,37 @@
+name: Package installer
+description: Build and test an installer from the portable archive on the same runner.
+runs:
+  using: composite
+  steps:
+    - name: Build and check the Apple Silicon package
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir app
+        tar -xzf "$ARCHIVE" -C app
+        cmp LICENSE "app/Skills Sync.app/Contents/Resources/LICENSE"
+        sh packaging/package-macos.sh "app/Skills Sync.app/Contents/MacOS/skills-sync" "$INSTALLER"
+    - name: Test launch and update with the macOS installer
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        bash packaging/verify-macos.sh "$INSTALLER"
+        test "$(plutil -extract CFBundleShortVersionString raw '/Applications/Skills Sync.app/Contents/Info.plist')" = "$VERSION"
+    - name: Build and test per-user installer
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Expand-Archive "$env:ARCHIVE" -DestinationPath app
+        if ((Get-FileHash app/LICENSE).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Wrong archive license' }
+        $binary = (Resolve-Path app/skills-sync.exe).Path
+        $setup = Join-Path $PWD $env:INSTALLER
+        ./packaging/build-windows.ps1 -Script packaging/windows.nsi -Binary $binary -Version $env:VERSION
+        ./packaging/verify-windows.ps1 -Setup $setup -Binary $binary -Version $env:VERSION
+    - name: Upload verified installer
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ env.INSTALLER }}
+        archive: false
+        if-no-files-found: error

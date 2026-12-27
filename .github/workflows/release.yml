@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       store:
-        description: Submit an update to Microsoft Store (only after the first publication)
+        description: Submit this version and its listing text to Microsoft Store
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -22,10 +22,7 @@ concurrency:
 
 env:
   MISE_LOCKED: "1"
-  # NSIS を使うのは共通のインストーラー作成ワークフローだけ。
-  MISE_DISABLE_TOOLS: "github:tauri-apps/binary-releases"
   CARGO_TERM_COLOR: always
-  BINARY_NAME: skills-sync
 
 jobs:
   prepare-release:
@@ -148,20 +145,26 @@ jobs:
 
   build:
     needs: prepare-release
-    name: Build (${{ matrix.target }})
+    name: Package (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
           - os: windows-latest
+            platform: windows-x64
             target: x86_64-pc-windows-msvc
+            archive: x86_64-pc-windows-msvc.zip
+            installer: windows-x64-setup.exe
+          - os: macos-latest
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            archive: aarch64-apple-darwin.tar.gz
+            installer: macos-arm64.pkg
     env:
       VERSION: ${{ needs.prepare-release.outputs.version }}
-      TAR_GZ: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.target }}.tar.gz
-      ZIP: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.target }}.zip
+      ARCHIVE: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.archive }}
+      INSTALLER: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.installer }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,6 +175,13 @@ jobs:
         if: ${{ inputs.dry_run }}
         with:
           name: cargo-release
+      - name: Provide unzip for mise when missing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue)) {
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\scripts\mise-windows"
+          }
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           minimum_release_age: 14d
@@ -202,28 +212,18 @@ jobs:
         run: bash packaging/archive.sh "${{ matrix.target }}" "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.os == 'Windows' && env.ZIP || env.TAR_GZ }}
+          path: ${{ env.ARCHIVE }}
           archive: false
           if-no-files-found: error
-
-  installers:
-    needs: [prepare-release, build]
-    uses: ./.github/workflows/installers.yml
-    with:
-      version: ${{ needs.prepare-release.outputs.version }}
-      revision: ${{ needs.prepare-release.outputs.commit }}
-      preview: ${{ inputs.dry_run }}
+      - uses: ./.github/actions/installer
 
   release:
-    needs: [prepare-release, build, installers]
-    if: ${{ !inputs.dry_run }}
+    needs: [prepare-release, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.prepare-release.outputs.version }}
-    outputs:
-      assets: ${{ steps.files.outputs.assets }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -233,7 +233,6 @@ jobs:
           skip-decompress: true
 
       - name: Verify assets and write SHA256SUMS
-        id: files
         run: |
           set -euo pipefail
           cd release
@@ -251,9 +250,15 @@ jobs:
           done
           sha256sum -- "${files[@]}" > "SHA256SUMS-${VERSION}.txt"
           sha256sum --check "SHA256SUMS-${VERSION}.txt"
-          echo "assets=${files[*]} SHA256SUMS-${VERSION}.txt" >> "$GITHUB_OUTPUT"
+          cat "SHA256SUMS-${VERSION}.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: release/SHA256SUMS-${{ env.VERSION }}.txt
+          archive: false
+          if-no-files-found: error
 
       - name: Publish installers and archives
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
@@ -271,6 +276,7 @@ jobs:
             都度展開して使う場合は、macOS 用の `.tar.gz` または Windows 用の `.zip` を選んでください。ファイルの SHA-256 は `SHA256SUMS-${{ env.VERSION }}.txt` に記載しています。
 
       - name: Verify published files
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
@@ -289,6 +295,7 @@ jobs:
           else
             echo "::warning::GitHub returned no asset digests; skipped the SHA-256 comparison"
           fi
+          echo "[GitHub Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
 
   store:
     name: Submit to Microsoft Store
@@ -325,33 +332,3 @@ jobs:
         run: |
           python3 packaging/store/submit.py "dist/store/skills-sync-$VERSION-windows-x64.msix" \
             --version "$VERSION" --product "$PRODUCT"
-
-  release-summary:
-    if: ${{ !cancelled() }}
-    needs: [prepare-release, build, installers, release, store]
-    runs-on: ubuntu-latest
-    env:
-      TAG: ${{ needs.prepare-release.outputs.tag }}
-      ASSETS: ${{ needs.release.outputs.assets }}
-      DRY_RUN: ${{ inputs.dry_run }}
-      PREPARE: ${{ needs.prepare-release.result }}
-      BUILD: ${{ needs.build.result }}
-      INSTALLERS: ${{ needs.installers.result }}
-      RELEASE: ${{ needs.release.result }}
-      STORE: ${{ needs.store.result }}
-    steps:
-      - name: Report the result
-        run: |
-          {
-            echo "## Skills Sync $TAG"
-            echo "Dry run — $DRY_RUN"
-            echo ""
-            echo "Prepare — $PREPARE / Build — $BUILD / Installers — $INSTALLERS / Release — $RELEASE"
-            echo "Microsoft Store submission — $STORE"
-            echo ""
-            if [ "$RELEASE" = success ]; then
-              echo "[GitHub Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/$TAG)"
-              echo ""
-              for file in $ASSETS; do echo "- $file"; done
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"

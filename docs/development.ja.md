@@ -68,9 +68,9 @@ Windows では `target\release\skills-sync.exe` を起動します。macOS で�
 sh packaging/bundle-macos.sh target/release/skills-sync
 ```
 
-GitHub Actions の 「Desktop builds」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](../packaging/README.md)に検証方法をまとめています。
+GitHub Actions の「CI」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](../packaging/README.md)に検証方法をまとめています。
 
-Desktop builds は Linux で `Cargo.toml` から版を取得します。版が決まると、macOS の品質検査が待機中でも実行中でも、両 OS のビルドを開始できます。そのため、品質検査に失敗する変更でも両 OS のビルド時間を消費することがあります。同じリビジョンで品質検査と両方のビルドが成功した場合だけ、インストーラーを作成します。
+CI は Linux で `Cargo.toml` から版を取得します。版が決まると、macOS の品質検査が待機中でも実行中でも、両 OS のビルドを開始できます。そのため、品質検査に失敗する変更でも両 OS のビルド時間を消費することがあります。同じリビジョンで品質検査と両方のビルドが成功した場合だけ、インストーラーを作成します。
 
 ## Microsoft Store 用の MSIX
 
@@ -80,7 +80,7 @@ Windows x64 では [Cargo の設定](../.cargo/config.toml)で C ランタイム
 
 提出用の MSIX を手元で作るときは、[製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) の Name、Publisher、PublisherDisplayName をそれぞれ `STORE_IDENTITY_NAME`、`STORE_PUBLISHER`、`STORE_PUBLISHER_DISPLAY_NAME` に設定し、`make store` を実行します。`dist/store/` に署名前の MSIX ができます。
 
-GitHub Actions の **Release** では `dry_run` をオンにすると、テスト用 MSIX と両 OS の配布物を検証できます。初回は `store` をオフにして本番実行し、成果物 `store-msix` を使って Partner Center から提出します。初回公開後は `main` で `store` をオンにすると、GitHub Release の検証後に MSIX と[日英の掲載文](../packaging/store/listings.toml)を審査に提出します。詳しくは[提出と再実行の手順](../packaging/README.md#microsoft-store-に提出する)をご覧ください。
+GitHub Actions の **Release** では、各 OS の `Package` ジョブがビルドからインストーラーの検証までを同じランナーで実行します。`dry_run` をオンにすると、テスト用 MSIX と両 OS の配布物を検証し、SHA-256 の一覧を出力します。`store` は既定でオンですが、試行時は提出しません。初回は `store` をオフにして本番実行し、成果物 `store-msix` を使って Partner Center から提出します。初回公開後は `main` で `store` をオンにすると、GitHub Release の検証後に MSIX と[日英の掲載文](../packaging/store/listings.toml)を審査に提出します。詳しくは[提出と再実行の手順](../packaging/README.md#microsoft-store-に提出する)をご覧ください。
 
 ## テスト
 

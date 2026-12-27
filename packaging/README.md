@@ -2,7 +2,7 @@
 
 ## 公開せずに試す
 
-GitHub の **Actions → Desktop builds → Run workflow** でブランチを選びます。完了したら実行結果の Artifacts から `skills-sync-<version>-macos-arm64.pkg` または `skills-sync-<version>-windows-x64-setup.exe` をダウンロードします。アプリを直接展開して使うための CPU 別アーカイブも同じ場所にあります。
+GitHub の **Actions → CI → Run workflow** でブランチを選びます。完了したら実行結果の Artifacts から `skills-sync-<version>-macos-arm64.pkg` または `skills-sync-<version>-windows-x64-setup.exe` をダウンロードします。アプリを直接展開して使うための CPU 別アーカイブも同じ場所にあります。
 
 インストーラーとアーカイブのどちらにも [MIT ライセンス](../LICENSE)が入ります。検証時に原文と照合するファイルは次のとおりです。
 
@@ -35,9 +35,9 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 ## GitHub Releases で配布する
 
-**Actions → Release → Run workflow** で `dry_run` をオンにすると、次のバージョンで両 OS のアーカイブとインストーラー、テスト用 MSIX を作って検証します。コミット、タグの作成、GitHub Releases への公開、Store への接続は行いません。バージョンは日本時間で年の下 2 桁、月、その月の 100 から始まる連番を使います。
+**Actions → Release → Run workflow** で `dry_run` をオンにすると、次のバージョンで両 OS のアーカイブとインストーラー、テスト用 MSIX を作って検証します。各 OS の `Package` ジョブでビルドとインストーラーの検査を続けて行い、`release` ジョブで配布物 4 件の SHA-256 を照合します。チェックサムは試行時も Artifacts と Summary で確認できます。コミット、タグの作成、GitHub Releases への公開、Store への接続は行いません。バージョンは日本時間で年の下 2 桁、月、その月の 100 から始まる連番を使います。
 
-公開するときは既定のブランチを選び、`dry_run` のチェックを外してください。ワークフローは `Cargo.toml` と `Cargo.lock` のバージョンを更新し、コミットとタグをまとめてプッシュします。ブランチ保護などで更新が拒否されると、ビルドは始まりません。
+公開するときは `main` を選び、`dry_run` のチェックを外してください。`store` は既定でオンです。初回公開前や GitHub Releases だけに公開する場合はオフにします。ワークフローは `Cargo.toml` と `Cargo.lock` のバージョンを更新し、コミットとタグをまとめてプッシュします。ブランチ保護などで更新が拒否されると、ビルドは始まりません。
 
 プッシュに成功すると、タグを付けたコミットからビルドしたインストーラー 2 個とアーカイブ 2 個、各ファイルのハッシュを記載した `SHA256SUMS-<version>.txt` がリリースに添付されます。
 
@@ -47,7 +47,7 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 ### 初回提出
 
-1. `main` で **Release** を実行します。`dry_run` と `store` は両方オフです。GitHub Releases の公開後、実行結果の Artifacts から `store-msix` をダウンロードし、ZIP を展開します。署名前の MSIX は GitHub Releases の添付ファイルには含めません。
+1. `main` で **Release** を実行します。`dry_run` と `store` は両方オフにします。GitHub Releases の公開後、実行結果の Artifacts から `store-msix` をダウンロードし、ZIP を展開します。署名前の MSIX は GitHub Releases の添付ファイルには含めません。
 2. [Skills Sync の Partner Center](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/overview) で申請を作成し、`skills-sync-<version>-windows-x64.msix` をアップロードします。MSIX の版は `<version>.0` です。対象は無料の x64 パッケージ 1 個です。
 3. 配布市場、価格、プロパティ、年齢区分、プライバシー情報、スクリーンショット、[英語と日本語の掲載文](store/listings.toml)を確認して提出します。制限付き機能 `runFullTrust` の説明には、ユーザーが選んだフォルダ内のファイルを監視、読み書きし、通知領域で同期を続けるデスクトップアプリであることを記載します。[提出 API は初回の申請を Partner Center で作成する必要があります](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services)。
 
