@@ -54,6 +54,16 @@ Skills Sync runs on macOS (Apple Silicon) and Windows x64. To sync across comput
 
 The Windows x64 edition will be available from the [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) after certification.
 
+On Apple silicon Macs, you can install Skills Sync with [Homebrew](https://github.com/owayo/homebrew-skills-sync).
+
+```sh
+brew install --cask owayo/skills-sync/skills-sync
+```
+
+Apple has not notarized the Mac app. If macOS blocks it on first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+### Download from GitHub Releases
+
 <!-- standard:install:start -->
 Download the file for your system from **Assets** on the [latest GitHub release](https://github.com/owayo/skills-sync/releases/latest). Open the installer or extract the archive, then launch the app. Each release also includes `SHA256SUMS-<version>.txt` for checking the downloads.
 
@@ -67,7 +77,7 @@ Download the file for your system from **Assets** on the [latest GitHub release]
 
 After installation, open Skills Sync from Applications on macOS or the Start menu on Windows. If you downloaded an archive, see [how to launch the extracted app](docs/configuration.md#installer-options).
 
-Both installers are unsigned. Apple has not notarized the macOS package. If macOS blocks it, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+Both installers are unsigned. Apple has not notarized the macOS package.
 
 ## Quickstart
 

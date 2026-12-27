@@ -70,8 +70,8 @@ jobs:
             fi
           fi
 
-      - name: Test Store submission without credentials
-        run: make test-store-submit
+      - name: Test Store submission and Homebrew updates without credentials
+        run: make test-store-submit test-homebrew
 
       - name: Bump the version
         id: bump
@@ -296,6 +296,13 @@ jobs:
             echo "::warning::GitHub returned no asset digests; skipped the SHA-256 comparison"
           fi
           echo "[GitHub Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
+
+  homebrew:
+    needs: [prepare-release, release]
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ needs.prepare-release.outputs.tag }}
 
   store:
     name: Submit to Microsoft Store
