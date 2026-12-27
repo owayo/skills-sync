@@ -7,17 +7,6 @@ if (!$Binary) {
     $Binary = Join-Path $metadata.target_directory 'release\skills-sync.exe'
 }
 $binaryPath = (Get-Item -LiteralPath $Binary).FullName
-$reader = [IO.BinaryReader]::new([IO.File]::OpenRead($binaryPath))
-try {
-    # The PE machine field follows the four-byte signature at e_lfanew.
-    $reader.BaseStream.Position = 0x3c
-    $reader.BaseStream.Position = $reader.ReadUInt32()
-    if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-        throw "Expected an x64 executable at $binaryPath"
-    }
-} finally {
-    $reader.Dispose()
-}
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binaryPath)
 $fileVersion = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
 $cargo = Select-String -Path "$root\Cargo.toml" -Pattern '^version = "(\d+\.\d+\.\d+)"$' | Select-Object -First 1
@@ -26,6 +15,19 @@ if (!$cargo -or $fileVersion -ne $cargo.Matches[0].Groups[1].Value -or $info.Fil
     throw "Expected a matching Skills Sync release binary, found $fileVersion at $binaryPath"
 }
 $Version = $fileVersion
+
+# The build machine has the VC++ redistributable even when the user's PC does not.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+    -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+if (!$dumpbin) { throw 'Install the x64 Visual Studio C++ build tools.' }
+$report = & $dumpbin /nologo /headers /dependents $binaryPath
+if ($LASTEXITCODE -or !($report -match '^\s*8664\s+.*x64') -or !($report -match '^\s*kernel32\.dll\s*$')) {
+    throw "Cannot verify x64 executable dependencies for $binaryPath"
+}
+if ($runtime = $report -match '^\s*(vcruntime|msvcp|concrt|vcomp)\d.*\.dll\s*$') {
+    throw "Unexpected Visual C++ dependency: $runtime. Check that RUSTFLAGS does not override .cargo/config.toml."
+}
 
 function Save-StoreLogo([Drawing.Image] $Source, [string] $Path, [int] $Size) {
     $bitmap = New-Object Drawing.Bitmap $Size, $Size
@@ -145,6 +147,10 @@ try {
         $startup.Parameters -cne '--login' -or $startup.Executable -cne $app.Executable -or
         $startup.Category -cne 'windows.startupTask' -or $startup.StartupTask.Enabled -ne 'false') {
         throw 'Missing or incorrect login task in the MSIX.'
+    }
+    # A Git Bash session started from PowerShell 7 may pass its module path to powershell.exe.
+    if (!(Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
+        Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
     }
     if ((Get-FileHash -LiteralPath "$work\unpacked\skills-sync.exe").Hash -ne (Get-FileHash -LiteralPath $binaryPath).Hash -or
         (Get-FileHash -LiteralPath "$work\unpacked\LICENSE.txt").Hash -ne (Get-FileHash -LiteralPath "$root\LICENSE").Hash) {

@@ -16,8 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
-  cancel-in-progress: false
+  # A preview waiting for a macOS runner must not block a production release.
+  group: ${{ inputs.dry_run && format('release-preview-{0}', github.ref) || 'release' }}
+  cancel-in-progress: ${{ inputs.dry_run }}
 
 env:
   MISE_LOCKED: "1"

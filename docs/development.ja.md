@@ -74,6 +74,8 @@ GitHub Actions の 「Desktop builds」を手動実行しても、公開せず�
 
 Windows x64 と Windows SDK が必要です。Git Bash で `make store-check` を実行すると、テスト用の製品情報で MSIX を作って展開し、実行ファイル、版、アイコン、ライセンス、自動起動の設定を検査してから削除します。アプリや証明書はインストールしません。`make ci` に含まれる `make test-store-submit` は、mise で固定した Python とローカルの模擬サーバーを使います。認証情報は不要です。
 
+Windows x64 では [Cargo の設定](../.cargo/config.toml)で C ランタイムを実行ファイルに組み込みます。MSIX の作成時に `dumpbin` で Visual C++ ランタイム DLL への依存が見つかった場合は、環境変数 `RUSTFLAGS` が設定を上書きしていないか確認してください。
+
 提出用の MSIX を手元で作るときは、[製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) の Name、Publisher、PublisherDisplayName をそれぞれ `STORE_IDENTITY_NAME`、`STORE_PUBLISHER`、`STORE_PUBLISHER_DISPLAY_NAME` に設定し、`make store` を実行します。`dist/store/` に署名前の MSIX ができます。
 
 GitHub Actions の **Release** では `dry_run` をオンにすると、テスト用 MSIX と両 OS の配布物を検証できます。初回は `store` をオフにして本番実行し、成果物 `store-msix` を使って Partner Center から提出します。初回公開後は `main` で `store` をオンにすると、GitHub Release の検証後に MSIX と[日英の掲載文](../packaging/store/listings.toml)を審査に提出します。詳しくは[提出と再実行の手順](../packaging/README.md#microsoft-store-に提出する)をご覧ください。
