@@ -37,11 +37,21 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 **Actions → Release → Run workflow** で `dry_run` をオンにすると、次のバージョンで両 OS のアーカイブとインストーラー、テスト用 MSIX を作って検証します。各 OS の `Package` ジョブでビルドとインストーラーの検査を続けて行い、`release` ジョブで配布物 4 件の SHA-256 を照合します。チェックサムは試行時も Artifacts と Summary で確認できます。コミット、タグの作成、GitHub Releases への公開、Store への接続は行いません。バージョンは日本時間で年の下 2 桁、月、その月の 100 から始まる連番を使います。
 
-公開するときは `main` を選び、`dry_run` のチェックを外してください。`store` は既定でオンです。初回公開前や GitHub Releases だけに公開する場合はオフにします。ワークフローは `Cargo.toml` と `Cargo.lock` のバージョンを更新し、コミットとタグをまとめてプッシュします。ブランチ保護などで更新が拒否されると、ビルドは始まりません。
+公開するときは `main` を選び、`dry_run` のチェックを外してください。`store` は既定でオンです。初回公開前や Microsoft Store への提出を見送る場合はオフにします。ワークフローは `Cargo.toml` と `Cargo.lock` のバージョンを更新し、コミットとタグをまとめてプッシュします。ブランチ保護などで更新が拒否されると、ビルドは始まりません。
 
 プッシュに成功すると、タグを付けたコミットからビルドしたインストーラー 2 個とアーカイブ 2 個、各ファイルのハッシュを記載した `SHA256SUMS-<version>.txt` がリリースに添付されます。
 
 タグ作成後にビルドで失敗した場合は、同じ実行で失敗したジョブを再実行してください。新しい実行を開始すると次のバージョンが採番されます。公開結果と添付ファイルの照合結果は実行の Summary で確認できます。
+
+## Homebrew の Cask を更新する
+
+正式版の公開と添付ファイルの検証が終わると、`store` の設定にかかわらず [Update Homebrew](../.github/workflows/homebrew.yml) が実行されます。`dry_run` では tap に接続しません。
+
+最新の正式版が今回のタグと一致することを確認し、`skills-sync-<version>-aarch64-apple-darwin.tar.gz` の SHA-256 を同じ版の `SHA256SUMS-<version>.txt` と照合します。[Cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb) の版とハッシュを更新すると、[tap の CI](https://github.com/owayo/homebrew-skills-sync/actions/workflows/test.yml) が Apple Silicon 搭載の Mac でインストール、署名、起動、アンインストールを確認します。
+
+更新に失敗した場合は、原因を解消してから `gh workflow run homebrew.yml --ref main` で最新の正式版を再同期します。再リリースは不要です。すでに一致していれば変更しません。古い版への差し戻しや同じ版のハッシュ変更は拒否します。
+
+書き込み用のデプロイキーは `owayo/homebrew-skills-sync` 専用です。秘密鍵は `owayo/skills-sync` の GitHub Actions 環境 `homebrew` に `HOMEBREW_DEPLOY_KEY` として登録し、ブランチ `main` だけに使用を許可します。
 
 ## Microsoft Store に提出する
 

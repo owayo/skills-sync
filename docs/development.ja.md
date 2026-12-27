@@ -74,6 +74,12 @@ GitHub Actions の「CI」を手動実行しても、公開せずに両 OS の�
 
 CI は Linux で `Cargo.toml` から版を取得します。版が決まると、macOS の品質検査が待機中でも実行中でも、両 OS のビルドを開始できます。そのため、品質検査に失敗する変更でも両 OS のビルド時間を消費することがあります。同じリビジョンで品質検査と両方のビルドが成功した場合だけ、インストーラーを作成します。
 
+## Homebrew の Cask
+
+[Release](../.github/workflows/release.yml) は公開したファイルの検証後、Microsoft Store への提出とは独立して [Update Homebrew](../.github/workflows/homebrew.yml) を実行します。Apple Silicon 用アーカイブの SHA-256 が公開値と一致したら [Cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb) を更新します。`dry_run` では更新しません。
+
+`make test-homebrew` で更新処理をオフラインでテストできます。`make ci` とリリース前の検査でも実行します。最新の正式版と再同期するには `gh workflow run homebrew.yml --ref main` を実行します。版とハッシュが一致すればコミットは作りません。Cask の方が新しい場合や同じ版のハッシュが変わった場合は停止します。
+
 ## Microsoft Store 用の MSIX
 
 Windows x64 と Windows SDK が必要です。Git Bash で `make store-check` を実行すると、テスト用の製品情報で MSIX を作って展開し、実行ファイル、版、アイコン、ライセンス、自動起動の設定を検査してから削除します。アプリや証明書はインストールしません。`make ci` に含まれる `make test-store-submit` は、mise で固定した Python とローカルの模擬サーバーを使います。認証情報は不要です。

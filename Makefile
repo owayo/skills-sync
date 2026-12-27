@@ -72,7 +72,11 @@ test: ## Run the tests
 test-store-submit: ## Test Store submissions against a local server
 	$(RUN) python -B packaging/store/test_submit.py
 
-ci: check test test-store-submit ## Run the same checks as CI (no changes)
+.PHONY: test-homebrew
+test-homebrew: ## Test Homebrew cask updates without contacting GitHub
+	$(RUN) python -B packaging/homebrew/test_update.py
+
+ci: check test test-store-submit test-homebrew ## Run the same checks as CI (no changes)
 
 ifeq ($(OS),Windows_NT)
 .PHONY: store store-check

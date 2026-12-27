@@ -74,6 +74,12 @@ You can also run the CI workflow in GitHub Actions to get the apps and installer
 
 CI reads the version from `Cargo.toml` on Linux. Once the version is available, both native builds can start while macOS quality checks are still queued or running. A failed quality check can therefore consume build time on both platforms. Installer packaging requires the checks and both builds to pass for the same revision.
 
+## Homebrew cask
+
+After verifying a published release, [Release](../.github/workflows/release.yml) calls [Update Homebrew](../.github/workflows/homebrew.yml) independently of the Microsoft Store job. It checks the Apple silicon archive against the published SHA-256 before updating the [cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb). Dry runs leave the tap unchanged.
+
+Run `make test-homebrew` to test the update logic offline. Both `make ci` and the release checks run these tests. To sync the latest stable release again, run `gh workflow run homebrew.yml --ref main`. A matching cask needs no commit. The job rejects downgrades and checksum changes for the same version.
+
 ## Microsoft Store package
 
 On Windows x64 with the Windows SDK, run `make store-check` in Git Bash. It builds an MSIX with a test identity, unpacks it, checks the executable, version, icons, license and startup task, then removes the package. It installs no apps or certificates. The `make ci` target includes `make test-store-submit`, which uses Python from mise and a local mock server. It needs no credentials.

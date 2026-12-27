@@ -54,6 +54,16 @@ macOS（Apple Silicon）と Windows x64 に対応しています。複数の PC 
 
 Windows x64 版は、公開後に [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) からもインストールできます。
 
+Apple Silicon 搭載の Mac では [Homebrew](https://github.com/owayo/homebrew-skills-sync) でインストールできます。
+
+```sh
+brew install --cask owayo/skills-sync/skills-sync
+```
+
+Mac 版は Apple の公証を受けていません。初回起動時に macOS がアプリを開けない場合は、[Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
+
+### GitHub Releases からダウンロード
+
 <!-- standard:install:start -->
 [GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<バージョン>.txt` も添付しています。
 
@@ -67,7 +77,7 @@ Windows x64 版は、公開後に [Microsoft Store](https://apps.microsoft.com/d
 
 インストール後は macOS の「アプリケーション」か Windows のスタートメニューから Skills Sync を開きます。アーカイブを使う場合は[展開後の起動方法](docs/configuration.ja.md#インストーラーの設定)をご覧ください。
 
-どちらのインストーラーも未署名で、Mac 用のパッケージは Apple の公証を受けていません。開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
+どちらのインストーラーも未署名で、Mac 用のパッケージは Apple の公証を受けていません。
 
 ## クイックスタート
 
