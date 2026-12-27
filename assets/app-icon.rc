@@ -1,2 +1,25 @@
 // GPUI は実行ファイルのリソース ID 1 からウィンドウクラスのアイコンを読み込む。
 1 ICON "app-icon.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION
+PRODUCTVERSION APP_VERSION
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Skills Sync"
+            VALUE "FileVersion", APP_VERSION_TEXT
+            VALUE "ProductName", "Skills Sync"
+            VALUE "ProductVersion", APP_VERSION_TEXT
+            VALUE "OriginalFilename", "skills-sync.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -146,6 +146,7 @@
   "error.skill_link": "管理中のスキルがリンク等に変わりました  %{detail}",
   "error.start_first": "先に画面で同期を開始してください",
   "error.start_login": "自動起動を設定できませんでした",
+  "error.windows_startup": "Windows の「設定」→「アプリ」→「スタートアップ」で Skills Sync の設定を確認してください。管理者が制限している場合があります。",
   "error.stopped": "同期は終了しました",
   "error.storage_overlap": "保存領域と同期先が重なっています",
   "error.sync_stopped": "同期を停止しました",

@@ -24,7 +24,9 @@ PC 内だけで同期するときは、ほかの PC の検出や通信は行い�
 
 ## PC 起動時に開始
 
-初回画面と「設定」の **PC 起動時に開始** はデフォルトでオンです。初めて同期を開始すると、次回のログインからウィンドウを開かずに常駐するよう登録します。macOS では [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)、Windows では[ユーザーごとの Run 設定](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) に登録します。
+初回画面と「設定」の **PC 起動時に開始** はデフォルトでオンです。初めて同期を開始すると、次回のログインからウィンドウを開かずに常駐するよう登録します。macOS では [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)、Windows のインストーラー版と ZIP 版では[ユーザーごとの Run 設定](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) に登録します。
+
+Microsoft Store 版は [Windows のスタートアップタスク](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptask)を使います。Windows 側で無効にした場合は「設定」→「アプリ」→「スタートアップ」で Skills Sync をオンにします。配布版を切り替えるときは、先に古いアプリの自動起動をオフにしてください。
 
 再インストールや移動の後は、自動起動したい場所から Skills Sync を開き、「設定」を確認してください。「PC 起動時に開始」に「未登録です」と表示されたら、スイッチをオンにして再登録します。別の場所のアプリが登録されている場合も、スイッチはオフと表示されます。ここでオンにしたときだけ、登録先が今開いているアプリに切り替わります。
 

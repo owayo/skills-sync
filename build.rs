@@ -7,7 +7,16 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/app-icon.ico");
         embed_resource::compile(
             "assets/app-icon.rc",
-            embed_resource::ParamsIncludeDirs(["assets"]),
+            embed_resource::ParamsMacrosAndIncludeDirs(
+                [
+                    format!(
+                        "APP_VERSION={},0",
+                        env!("CARGO_PKG_VERSION").replace('.', ",")
+                    ),
+                    format!("APP_VERSION_TEXT=\"{}\"", env!("CARGO_PKG_VERSION")),
+                ],
+                ["assets"],
+            ),
         )
         .manifest_required()
         .expect("Failed to embed the Windows app icon");

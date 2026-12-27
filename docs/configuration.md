@@ -24,7 +24,9 @@ Local sync skips device discovery and network connections. Exclusions, exception
 
 ## Start at login
 
-The “Start at login” switch is on by default. You can find it on the initial screen and in Settings. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) on Windows.
+The “Start at login” switch is on by default. You can find it on the initial screen and in Settings. Starting sync for the first time registers the app to run in the background when the current user signs in. It uses a [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) on macOS and the [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) for the Windows installer and portable builds.
+
+The Microsoft Store edition uses a [Windows startup task](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptask). If you disabled it in Windows, re-enable Skills Sync under **Settings → Apps → Startup**. When switching editions, first turn off automatic startup in the old copy.
 
 After reinstalling or moving Skills Sync, open the copy you want to use and go to Settings. If “Start at login” says “Not registered”, turn the switch on to register this copy. If a copy in another location is registered, the switch appears off. Skills Sync replaces that registration only when you turn the switch on for this copy.
 

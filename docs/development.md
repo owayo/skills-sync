@@ -70,6 +70,14 @@ sh packaging/bundle-macos.sh target/release/skills-sync
 
 You can also run the Desktop builds workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](../packaging/README.md) (Japanese).
 
+## Microsoft Store package
+
+On Windows x64 with the Windows SDK, run `make store-check` in Git Bash. It builds an MSIX with a test identity, unpacks it, checks the executable, version, icons, license and startup task, then removes the package. It installs no apps or certificates. The `make ci` target includes `make test-store-submit`, which uses Python from mise and a local mock server. It needs no credentials.
+
+To build a submission package locally, set `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME` to Name, Publisher and PublisherDisplayName from [Product identity](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity). Run `make store` to write an unsigned MSIX to `dist/store/`.
+
+In the **Release** workflow, select `dry_run` to verify the test MSIX and both platforms' installers and archives without publishing. For the first release, leave `store` off and submit the MSIX from the `store-msix` artifact in Partner Center. After the first publication, select `store` on `main` to submit the new package and [English and Japanese listing text](../packaging/store/listings.toml) once the GitHub release has been verified. The job waits for handoff to certification. Partner Center controls when an approved version goes live.
+
 ## Tests
 
 Set `SKILLS_SYNC_HOME` to the absolute path of a test home directory to isolate sync folders and settings. This also prevents changes to the operating system's login settings. Tests use temporary folders and loopback connections.

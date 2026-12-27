@@ -112,6 +112,33 @@ fn register(home: &Path, exe: &Path, enable: bool) -> Result<()> {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
+fn packaged_task() -> Result<Option<windows::ApplicationModel::StartupTask>> {
+    use windows::{
+        ApplicationModel::StartupTask,
+        Win32::{
+            Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER},
+            Storage::Packaging::Appx::GetCurrentPackageFullName,
+        },
+        core::h,
+    };
+    let mut len = 0;
+    // SAFETY: the size query writes only to len and takes no name buffer.
+    match unsafe { GetCurrentPackageFullName(&mut len, None) } {
+        APPMODEL_ERROR_NO_PACKAGE => Ok(None),
+        ERROR_INSUFFICIENT_BUFFER => {
+            Ok(Some(StartupTask::GetAsync(h!("SkillsSyncLogin"))?.join()?))
+        }
+        error => Err(windows::core::Error::from(error.to_hresult()).into()),
+    }
+}
+
+#[cfg(windows)]
+fn task_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
+    use windows::ApplicationModel::StartupTaskState as State;
+    matches!(state, State::Enabled | State::EnabledByPolicy)
+}
+
+#[cfg(windows)]
 fn run_command(exe: &Path) -> Result<String> {
     let path = exe.to_str().context(msg("error.exe_path"))?;
     Ok(format!("\"{path}\" --login"))
@@ -120,6 +147,9 @@ fn run_command(exe: &Path) -> Result<String> {
 #[cfg(windows)]
 fn registration(_: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
     use windows_registry::CURRENT_USER;
+    if let Some(task) = packaged_task()? {
+        return Ok((!task_enabled(task.State()?)).then_some(LoginIssue::Missing));
+    }
     match CURRENT_USER
         .open(RUN_KEY)
         .and_then(|key| key.get_string(ID))
@@ -133,6 +163,17 @@ fn registration(_: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
 #[cfg(windows)]
 fn register(_: &Path, exe: &Path, enable: bool) -> Result<()> {
     use windows_registry::CURRENT_USER;
+    // MSIX のインストール先は更新ごとに変わる。登録はパッケージに紐付ける。
+    if let Some(task) = packaged_task()? {
+        let state = if enable {
+            task.RequestEnableAsync()?.join()?
+        } else {
+            task.Disable()?;
+            task.State()?
+        };
+        anyhow::ensure!(task_enabled(state) == enable, msg("error.windows_startup"));
+        return Ok(());
+    }
     let key = CURRENT_USER.create(RUN_KEY)?;
     if enable {
         let command = run_command(exe)?;
@@ -144,6 +185,17 @@ fn register(_: &Path, exe: &Path, enable: bool) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn startup_tracks_windows_policy_and_user_choices() {
+    use windows::ApplicationModel::StartupTaskState as State;
+    assert!(task_enabled(State::Enabled));
+    assert!(task_enabled(State::EnabledByPolicy));
+    assert!(!task_enabled(State::Disabled));
+    assert!(!task_enabled(State::DisabledByUser));
+    assert!(!task_enabled(State::DisabledByPolicy));
 }
 
 #[cfg(all(test, target_os = "macos"))]

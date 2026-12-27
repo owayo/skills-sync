@@ -146,6 +146,7 @@
   "error.skill_link": "A managed skill was replaced by a link or another unsupported item  %{detail}",
   "error.start_first": "Start syncing in the app first.",
   "error.start_login": "Could not change the login setting.",
+  "error.windows_startup": "Check Skills Sync in Windows Settings under Apps > Startup. Your administrator may control this setting.",
   "error.stopped": "Sync has stopped.",
   "error.storage_overlap": "A sync folder overlaps the app's data folder.",
   "error.sync_stopped": "Sync stopped.",

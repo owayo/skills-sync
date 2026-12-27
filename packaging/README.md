@@ -35,13 +35,40 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 ## GitHub Releases で配布する
 
-**Actions → Release → Run workflow** で `dry_run` にチェックを入れると、次のバージョンと変更予定を確認できます。ビルド、コミット、タグの作成、公開は行いません。バージョンは日本時間で年の下 2 桁、月、その月の 100 から始まる連番を使います。
+**Actions → Release → Run workflow** で `dry_run` をオンにすると、次のバージョンで両 OS のアーカイブとインストーラー、テスト用 MSIX を作って検証します。コミット、タグの作成、GitHub Releases への公開、Store への接続は行いません。バージョンは日本時間で年の下 2 桁、月、その月の 100 から始まる連番を使います。
 
 公開するときは既定のブランチを選び、`dry_run` のチェックを外してください。ワークフローは `Cargo.toml` と `Cargo.lock` のバージョンを更新し、コミットとタグをまとめてプッシュします。ブランチ保護などで更新が拒否されると、ビルドは始まりません。
 
-プッシュに成功すると、そのタグからビルドしたインストーラー 2 個とアーカイブ 2 個、各ファイルのハッシュを記載した `SHA256SUMS-<version>.txt` がリリースに添付されます。
+プッシュに成功すると、タグを付けたコミットからビルドしたインストーラー 2 個とアーカイブ 2 個、各ファイルのハッシュを記載した `SHA256SUMS-<version>.txt` がリリースに添付されます。
 
 タグ作成後にビルドで失敗した場合は、同じ実行で失敗したジョブを再実行してください。新しい実行を開始すると次のバージョンが採番されます。公開結果と添付ファイルの照合結果は実行の Summary で確認できます。
+
+## Microsoft Store に提出する
+
+### 初回提出
+
+1. `main` で **Release** を実行します。`dry_run` と `store` は両方オフです。GitHub Releases の公開後、実行結果の Artifacts から `store-msix` をダウンロードし、ZIP を展開します。署名前の MSIX は GitHub Releases の添付ファイルには含めません。
+2. [Skills Sync の Partner Center](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/overview) で申請を作成し、`skills-sync-<version>-windows-x64.msix` をアップロードします。MSIX の版は `<version>.0` です。対象は無料の x64 パッケージ 1 個です。
+3. 配布市場、価格、プロパティ、年齢区分、プライバシー情報、スクリーンショット、[英語と日本語の掲載文](store/listings.toml)を確認して提出します。制限付き機能 `runFullTrust` の説明には、ユーザーが選んだフォルダ内のファイルを監視、読み書きし、通知領域で同期を続けるデスクトップアプリであることを記載します。[提出 API は初回の申請を Partner Center で作成する必要があります](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services)。
+
+### 公開済みのアプリを更新する
+
+`main` で `dry_run` をオフ、`store` をオンにして **Release** を実行します。GitHub Releases の添付ファイルを検証した後、`store` ジョブが公開中の申請を複製します。MSIX、説明、機能一覧、リリースノートを差し替え、審査に渡したところで終了します。審査結果と公開日時は Partner Center で確認します。
+
+画像、キーワード、価格、公開方法、プライバシー情報、言語の追加は Partner Center で管理します。手動で変更する版では `store` をオフにしてください。下書きや審査中の申請がすでにある場合、ジョブはそれを変更せずに停止します。失敗したら Summary の申請を確認し、未提出であることを確認してから失敗したジョブだけを再実行してください。API が作成した申請を画面で編集すると、API から確定できなくなります。
+
+### GitHub の設定
+
+リポジトリの Actions 変数は [Partner Center の製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) に合わせます。4 項目すべて未設定で `store` がオフの場合、テスト用の検査だけを行います。
+
+| 変数 | 製品 ID の欄 |
+|---|---|
+| `STORE_PRODUCT_ID` | Store ID |
+| `STORE_IDENTITY_NAME` | Package/Identity/Name |
+| `STORE_PUBLISHER` | Package/Identity/Publisher（`CN=` を含む） |
+| `STORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+
+Environment `microsoft-store` はブランチ `main` のみを許可し、タグを許可しません。提出に使う Entra アプリのテナント ID、クライアント ID、専用キーは、この環境の Secrets `AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET` に登録します。キーの期限が来る前に更新してください。
 
 ## 手元の Mac で作る
 

@@ -1,0 +1,52 @@
+# Partner Center keeps the screenshots, keywords, pricing and legal information.
+# Release replaces {version} with the release number without the leading v.
+
+[ja-jp]
+shortDescription = "Claude Code と Codex のスキルを、同じ PC のフォルダ間や、Windows PC と Mac の間で自動同期します。"
+description = """
+Claude Code 用に書いた SKILL.md を Codex でも使いたいとき、Skills Sync で両方のフォルダを選ぶと、片方での編集がもう片方にも反映されます。スキルに添えたスクリプトや資料も一緒に同期できます。
+
+この PC 内だけで使う場合は、同期先のフォルダを 2 つ以上選んでください。別の PC と共有する場合は、両方で Skills Sync を起動し、参加キーで接続します。PC 同士が直接通信できる環境が必要です。専用サーバーや Git の操作は不要です。
+
+共有する前にスキルの内容を確認し、手元に残したいものを除外できます。変更も削除も双方向に反映されるため、参加キーは自分が管理する PC だけで使ってください。編集が競合したときは、変更履歴から残す版を選べます。
+
+Windows x64 用のデスクトップアプリです。表示言語は日本語と英語から選べます。
+"""
+features = [
+  "Claude Code と Codex のスキルフォルダを自動検出",
+  "同じ PC の複数のフォルダでスキルを共有",
+  "参加キーで接続した Windows PC や Mac と直接同期",
+  "同期先ごとに SKILL.md の内容をプレビュー",
+  "名前や本文のキーワードで除外し、不可視文字を含むスキルの共有を保留",
+  "変更履歴で競合した内容を比較し、以前の版を復元",
+  "通知領域のアイコンから同期を一時停止、再開",
+]
+releaseNotes = """
+この版の変更点は GitHub Releases に掲載しています。
+https://github.com/owayo/skills-sync/releases/tag/v{version}
+"""
+
+[en-us]
+shortDescription = "Sync Claude Code and Codex skills between folders on one PC or across Windows PCs and Macs."
+description = """
+Use the same SKILL.md in Claude Code and Codex. Select both skill folders in Skills Sync and edits in one folder appear in the other. Scripts and reference files can travel with each skill.
+
+For local use, choose two or more folders on this PC. To share skills with another computer, run Skills Sync on both computers and connect them with a join key. The computers need to reach each other directly. You don't need a dedicated server or Git.
+
+Preview skills and exclude anything you want to keep local. Edits and deletions sync in both directions, so use the join key only on computers you control. When edits conflict, compare the versions in the history and choose which one to keep.
+
+This desktop app runs on Windows x64 and supports English and Japanese.
+"""
+features = [
+  "Find Claude Code and Codex skill folders automatically",
+  "Keep multiple folders on the same PC in sync",
+  "Connect directly to a Windows PC or Mac with a join key",
+  "Preview SKILL.md in each folder",
+  "Exclude skills by keyword and hold back skills with invisible characters",
+  "Compare conflicting edits and restore an earlier version from history",
+  "Pause and resume syncing from the system tray",
+]
+releaseNotes = """
+See what changed in this version on GitHub Releases.
+https://github.com/owayo/skills-sync/releases/tag/v{version}
+"""

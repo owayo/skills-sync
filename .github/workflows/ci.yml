@@ -71,6 +71,10 @@ jobs:
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Test native build
         run: cargo test --release --locked --target ${{ matrix.target }}
+      - name: Verify the Microsoft Store package with a test identity
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/store/package.ps1 -Binary "target/${{ matrix.target }}/release/skills-sync.exe" -Version $env:VERSION -TestOnly
       - name: Test local Windows install and update
         if: runner.os == 'Windows'
         shell: powershell

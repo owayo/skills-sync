@@ -68,7 +68,17 @@ check: fmt-check lint ## Run fmt-check and lint (no changes)
 test: ## Run the tests
 	$(RUN) cargo test $(CARGO_FLAGS)
 
-ci: check test ## Run the same checks as CI (no changes)
+.PHONY: test-store-submit
+test-store-submit: ## Test Store submissions against a local server
+	$(RUN) python -B packaging/store/test_submit.py
+
+ci: check test test-store-submit ## Run the same checks as CI (no changes)
+
+ifeq ($(OS),Windows_NT)
+.PHONY: store store-check
+store store-check: release ## Build the Partner Center MSIX or verify a test package
+	$(RUN) powershell.exe -NoProfile -NonInteractive -File packaging/store/package.ps1 $(if $(filter store-check,$@),-TestOnly)
+endif
 
 test-install: build ## Test install, update and removal in a temporary folder
 	$(RUN) $(APP_TASK) test-install "$(INSTALL_DIR)" debug
