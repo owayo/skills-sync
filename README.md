@@ -100,6 +100,8 @@ Skills Sync starts at login by default. Open **Settings** to change [Start at lo
 
 **Skills Sync stores settings and the join key in plain text in `~/.skills-sync/settings.json`.** Do not copy the [settings and history folder](docs/configuration.md#settings-and-history-on-disk) to another computer.
 
+Read the [privacy policy](docs/privacy.md) for details about data storage and sharing.
+
 See the [development guide](docs/development.md) to build from source or run the tests.
 
 ## License

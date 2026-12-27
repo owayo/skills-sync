@@ -100,6 +100,8 @@ macOS（Apple Silicon）と Windows x64 に対応しています。複数の PC 
 
 **設定と参加キーは `~/.skills-sync/settings.json` に平文で保存されます。** [設定と履歴のフォルダ](docs/configuration.ja.md#設定と履歴の保存場所)を別の PC にコピーしないでください。
 
+データの保存と共有については[プライバシーポリシー](docs/privacy.ja.md)をご覧ください。
+
 ソースからのビルドとテストは[開発ガイド](docs/development.ja.md)を参照してください。
 
 ## ライセンス
