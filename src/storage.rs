@@ -242,7 +242,41 @@ pub fn marker_name(path: &str) -> Option<&str> {
     (file == "SKILL.md").then_some(skill)
 }
 
-type FileChecks = BTreeMap<PathBuf, (SystemTime, u64, Option<RuleMatch>)>;
+// 本文検査が先頭から末尾まで読んだ場合に限り、取り込みにも同じハッシュを使う。
+struct BodyReader {
+    file: File,
+    hasher: Option<blake3::Hasher>,
+    eof: bool,
+}
+
+impl Read for BodyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(&buf[..n]);
+            self.eof = n == 0 && !buf.is_empty();
+        }
+        Ok(n)
+    }
+}
+
+impl io::Seek for BodyReader {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        // 複数回の検査にまたがるバイト列を一つの本文として扱わない。
+        self.hasher = None;
+        self.file.seek(pos)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FileCheck {
+    modified: SystemTime,
+    len: u64,
+    hit: Option<RuleMatch>,
+    hash: Option<blake3::Hash>,
+}
+
+type FileChecks = BTreeMap<PathBuf, FileCheck>;
 
 // 本文は残さず、同じルールで再走査するときだけファイルごとの判定を再利用する。
 #[derive(Default)]
@@ -256,6 +290,7 @@ impl BodyCache {
         previous: &[&Tree],
         next: &mut FileChecks,
         local_files: &mut BTreeSet<String>,
+        hash_files: bool,
     ) -> Result<Option<RuleMatch>> {
         let name: String = dir.file_name().unwrap().to_string_lossy().nfc().collect();
         let tracked_only = !has_marker(dir)?;
@@ -300,17 +335,42 @@ impl BodyCache {
                     continue;
                 }
                 let modified = meta.modified()?;
-                let hit = match self.0.get(&path) {
-                    Some((time, len, hit)) if *time == modified && *len == meta.len() => *hit,
+                let len = meta.len();
+                let check = match self.0.get(&path) {
+                    Some(check) if check.modified == modified && check.len == len => *check,
                     _ => {
-                        ensure!(meta.len() <= MAX_SIZE, msg("error.file_limit"));
-                        rules
-                            .file_match(&relative, File::open(&path)?)
-                            .with_context(|| msg("error.check_root").with(path.display()))?
+                        ensure!(len <= MAX_SIZE, msg("error.file_limit"));
+                        let mut input = BodyReader {
+                            file: File::open(&path)?,
+                            hasher: hash_files.then(blake3::Hasher::new),
+                            eof: false,
+                        };
+                        let hit = rules
+                            .file_match(&relative, &mut input)
+                            .with_context(|| msg("error.check_root").with(path.display()))?;
+                        let hash = if let Some(hasher) = input.hasher
+                            && input.eof
+                            && hit.is_none()
+                        {
+                            ensure!(
+                                hasher.count() == len,
+                                msg("error.saving").with(path.display())
+                            );
+                            Some(hasher.finalize())
+                        } else {
+                            None
+                        };
+                        FileCheck {
+                            modified,
+                            len,
+                            hit,
+                            hash,
+                        }
                     }
                 };
                 local_files.insert(relative);
-                next.insert(path, (modified, meta.len(), hit));
+                let hit = check.hit;
+                next.insert(path, check);
                 if hit == Some(RuleMatch::Invisible) {
                     return Ok(hit);
                 }
@@ -372,9 +432,14 @@ impl BodyCache {
                     continue;
                 }
                 local_skills.insert(key.clone());
-                if let Some(hit) =
-                    self.check_skill(&dir, excluded, &previous, &mut next, &mut local_files)?
-                {
+                if let Some(hit) = self.check_skill(
+                    &dir,
+                    excluded,
+                    &previous,
+                    &mut next,
+                    &mut local_files,
+                    prior.is_some(),
+                )? {
                     hits.insert(key, hit);
                 }
             }
@@ -516,6 +581,8 @@ fn executable(_: &Metadata, previous: Option<&Blob>) -> bool {
 fn digest(reader: impl Read) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let n = io::copy(&mut reader.take(MAX_SIZE + 1), &mut hasher)?;
+    #[cfg(test)]
+    capture_tests::DIGEST_BYTES.set(capture_tests::DIGEST_BYTES.get() + n);
     ensure!(n <= MAX_SIZE, msg("error.file_limit"));
     Ok(hasher.finalize().to_hex().to_string())
 }
@@ -701,20 +768,36 @@ impl Scanner {
                     meta.is_file() && meta.len() <= MAX_SIZE,
                     msg("error.unsupported_file").with(relative)
                 );
-                if (self.excluded.exclude_invisible || marker_name(&relative).is_some())
+                let checked_hash = if (self.excluded.exclude_invisible
+                    || marker_name(&relative).is_some())
                     && self
                         .excluded
                         .checks_body(relative.split('/').next().unwrap())
                 {
                     // ルール判定後に追加・変更された本文は配信せず、次のスキャンで再判定する。
                     let modified = meta.modified()?;
-                    ensure!(
-                        self.bodies.0.get(&path) == Some(&(modified, meta.len(), None)),
-                        msg("error.saving").with(path.display())
-                    );
-                }
+                    self.bodies
+                        .0
+                        .get_mut(&path)
+                        .filter(|check| {
+                            check.modified == modified
+                                && check.len == meta.len()
+                                && check.hit.is_none()
+                        })
+                        .with_context(|| msg("error.saving").with(path.display()))?
+                        .hash
+                        .take()
+                } else {
+                    None
+                };
                 let previous = catalog.get(&relative).and_then(|v| v.value.as_ref());
-                let blob = self.capture(&path, &meta, objects, previous)?;
+                let blob = self
+                    .capture(&path, &meta, objects, previous, checked_hash)
+                    .inspect_err(|_| {
+                        // 同じ日時・サイズでも検査後の差し替えがあり得る。
+                        self.bodies.0.remove(&path);
+                        self.cache.remove(&path);
+                    })?;
                 if let Ok(time) = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
                     scan.modified.insert(relative.clone(), time.as_secs());
                 }
@@ -743,10 +826,12 @@ impl Scanner {
         meta: &Metadata,
         objects: &Path,
         old: Option<&Blob>,
+        checked_hash: Option<blake3::Hash>,
     ) -> Result<Blob> {
         let modified = meta.modified()?;
         let executable = executable(meta, old);
-        if let Some((time, blob)) = self.cache.get(path)
+        if checked_hash.is_none()
+            && let Some((time, blob)) = self.cache.get(path)
             && *time == modified
             && blob.size == meta.len()
             && blob.executable == executable
@@ -754,7 +839,10 @@ impl Scanner {
         {
             return Ok(blob.clone());
         }
-        let hash = digest(File::open(path)?)?;
+        let hash = match checked_hash {
+            Some(hash) => hash.to_hex().to_string(),
+            None => digest(File::open(path)?)?,
+        };
         let blob = Blob {
             hash,
             size: meta.len(),
@@ -766,6 +854,12 @@ impl Scanner {
             io::copy(&mut File::open(path)?.take(MAX_SIZE + 1), &mut temp)?;
             let copied = digest(temp.reopen()?)?;
             seal(temp, objects, &blob, &copied)?;
+        } else if checked_hash.is_some() {
+            // 既存のオブジェクトは一時ファイルを作らず、元の本文で変更を検出する。
+            ensure!(
+                digest(File::open(path)?)? == blob.hash,
+                msg("error.saving").with(path.display())
+            );
         }
         let after = path.symlink_metadata()?;
         ensure!(
@@ -933,4 +1027,96 @@ pub fn install(
     }
     observed.insert(relative.to_owned(), blob.clone());
     Ok(changed)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    // 本文検査とコピーとは別に、digest が読み直したバイト数を記録する。
+    thread_local! {
+        pub(super) static DIGEST_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn inspect(scanner: &mut Scanner, root: &Path, objects: &Path) -> Result<()> {
+        scanner.bodies.resolve_rules(
+            &[root.to_owned()],
+            &mut scanner.excluded,
+            Some((&Ledger::default(), objects)),
+        )
+    }
+
+    #[test]
+    fn new_text_only_needs_the_temporary_file_digest() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("root");
+        let objects = temp.path().join("objects");
+        let skill = root.join("example");
+        fs::create_dir_all(&skill)?;
+        fs::create_dir(&objects)?;
+        fs::write(skill.join("SKILL.md"), "")?;
+        let text = skill.join("text");
+        const SIZE: u64 = 8 << 20;
+        let mut file = File::create(&text)?;
+        io::copy(&mut io::repeat(b'a').take(SIZE), &mut file)?;
+        drop(file);
+
+        let mut scanner = Scanner::default();
+        DIGEST_BYTES.set(0);
+        inspect(&mut scanner, &root, &objects)?;
+        let first = scanner.scan(&root, &objects, &Catalog::new(), &Tree::new())?;
+        assert_eq!(DIGEST_BYTES.get(), SIZE);
+        assert!(scanner.activity.take_active());
+        let blob = &first.files["example/text"];
+        assert_eq!(blob.size, SIZE);
+        verify_object(&objects, blob)?;
+
+        fs::copy(text, skill.join("alias"))?;
+        inspect(&mut scanner, &root, &objects)?;
+        let second = scanner.scan(&root, &objects, &Catalog::new(), &first.files)?;
+        assert_eq!(&second.files["example/alias"], blob);
+        assert!(!scanner.activity.take_active());
+
+        // NUL で検査を打ち切った場合は、元と一時ファイルの両方を検証する。
+        File::create(skill.join("binary"))?.set_len(SIZE)?;
+        DIGEST_BYTES.set(0);
+        inspect(&mut scanner, &root, &objects)?;
+        let third = scanner.scan(&root, &objects, &Catalog::new(), &second.files)?;
+        assert_eq!(DIGEST_BYTES.get(), 2 * SIZE);
+        verify_object(&objects, &third.files["example/binary"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn reject_same_stamp_edit_after_body_check_even_when_object_exists() -> Result<()> {
+        for existing in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path().canonicalize()?.join("root");
+            let objects = temp.path().join("objects");
+            let marker = root.join("example/SKILL.md");
+            fs::create_dir_all(marker.parent().unwrap())?;
+            fs::create_dir(&objects)?;
+            fs::write(&marker, "clean")?;
+            if existing {
+                fs::write(objects.join(digest(&b"clean"[..])?), "clean")?;
+            }
+            let mut scanner = Scanner::default();
+            inspect(&mut scanner, &root, &objects)?;
+            let modified = marker.metadata()?.modified()?;
+            fs::write(&marker, "a\u{200b}b")?;
+            File::options()
+                .write(true)
+                .open(&marker)?
+                .set_modified(modified)?;
+            assert!(
+                scanner
+                    .scan(&root, &objects, &Catalog::new(), &Tree::new())
+                    .is_err()
+            );
+            assert_eq!(fs::read_dir(&objects)?.count(), usize::from(existing));
+            inspect(&mut scanner, &root, &objects)?;
+            assert!(scanner.excluded.matches("example"));
+        }
+        Ok(())
+    }
 }
