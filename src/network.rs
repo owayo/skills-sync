@@ -120,12 +120,8 @@ impl Network {
     }
 
     pub fn publish(&mut self, snapshot: Snapshot) {
-        if self.shared.hello.digest != snapshot.hello.digest
-            || self.shared.excluded.body_hits != snapshot.excluded.body_hits
-        {
-            self.shared = Arc::new(snapshot);
-            self.advertise = Instant::now();
-        }
+        self.shared = Arc::new(snapshot);
+        self.advertise = Instant::now();
     }
 
     fn spawn(&mut self, addr: SocketAddr, incoming: Option<TcpStream>) {

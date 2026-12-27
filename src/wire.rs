@@ -9,7 +9,7 @@ use std::{
     net::TcpStream,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -19,7 +19,7 @@ use tempfile::NamedTempFile;
 use crate::{
     activity::Activity,
     engine::Engine,
-    model::{Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
+    model::{Backup, Blob, Catalog, ConflictMode, Exclusions, skill_key, valid_hash, validate},
     storage::{marker_name, remove_excluded, seal},
 };
 
@@ -55,14 +55,22 @@ impl Hello {
 pub struct Snapshot {
     pub hello: Hello,
     // 変更のないスナップショットを作り直さずに済むよう、絞り込み前の参照を保持する。
-    pub source: Arc<Catalog>,
+    source: Arc<Catalog>,
+    // 保留中の版は配信用カタログに含まれず、履歴だけが変わることがある。
+    history: Weak<Vec<Backup>>,
     pub catalog: Arc<Catalog>,
     pub objects: PathBuf,
     pub(crate) excluded: Exclusions,
-    seen: Mutex<BTreeMap<String, String>>,
+    seen: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Snapshot {
+    pub fn is_current(&self, engine: &Engine) -> bool {
+        Arc::ptr_eq(&self.source, &engine.ledger.catalog)
+            && self.history.ptr_eq(&Arc::downgrade(&engine.ledger.history))
+            && self.excluded == engine.scanner.excluded
+    }
+
     pub fn from_engine(engine: &Engine, name: String) -> Result<Self> {
         // 保留中の暫定結果は第三の端末を経由する場合も含め、配信しない。
         let mut catalog = engine.ledger.catalog.clone();
@@ -72,7 +80,7 @@ impl Snapshot {
                 .retain(|path, _| !held.contains(path.split('/').next().unwrap()));
         }
         let excluded = engine.scanner.excluded.clone();
-        let selective = Some(!excluded.is_empty());
+        let selective = Some(!excluded.is_empty() || !held.is_empty());
         let mut hash = blake3::Hasher::new();
         serde_json::to_writer(&mut hash, &catalog)?;
         ensure!(
@@ -91,10 +99,11 @@ impl Snapshot {
                 marker_first: Some(excluded.has_body_rules()),
             },
             source: engine.ledger.catalog.clone(),
+            history: Arc::downgrade(&engine.ledger.history),
             catalog,
             objects: engine.objects.clone(),
             excluded,
-            seen: Mutex::default(),
+            seen: Arc::default(),
         })
     }
 }
@@ -102,6 +111,18 @@ impl Snapshot {
 pub struct Update {
     pub hello: Hello,
     pub remote: Option<Catalog>,
+    // 配信中の版が切り替わっても、受信に使った版だけを更新する。
+    seen: Arc<Mutex<BTreeMap<String, String>>>,
+}
+
+impl Update {
+    pub fn remember(&self) {
+        let mut seen = self.seen.lock().unwrap();
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.insert(self.hello.id.clone(), self.hello.digest.clone());
+    }
 }
 
 struct Connection {
@@ -371,20 +392,20 @@ pub fn exchange(
     // 旧版の接続元は応答直後に送信を始めるため、ダイジェストが
     // 一致しても応答前に切断する。認証済み端末の互換性の問題は
     // 一時的な接続障害と区別して報告する。
+    let mut update = Update {
+        hello,
+        remote: None,
+        seen: local.seen.clone(),
+    };
+    let hello = &update.hello;
     if !hello.compatible() {
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        return Ok(update);
     }
     if !client {
         conn.send_json(&local.hello)?;
     }
     if hello.digest == local.hello.digest {
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        return Ok(update);
     }
     // 除外条件が違うとダイジェストが一致しない。どちらの端末でも条件を
     // 変更できるので、転送を省く前に双方の状態を確認する。
@@ -402,10 +423,7 @@ pub fn exchange(
             reply
         };
         if known && peer_knows {
-            return Ok(Update {
-                hello,
-                remote: None,
-            });
+            return Ok(update);
         }
     }
     let _transfer = activity.begin();
@@ -425,18 +443,9 @@ pub fn exchange(
             .iter()
             .all(|(path, v)| local.catalog.get(path) == Some(v))
     {
-        let mut seen = local.seen.lock().unwrap();
-        if seen.len() >= 64 {
-            seen.clear();
-        }
-        seen.insert(hello.id.clone(), hello.digest.clone());
-        return Ok(Update {
-            hello,
-            remote: None,
-        });
+        update.remember();
+    } else {
+        update.remote = Some(remote);
     }
-    Ok(Update {
-        hello,
-        remote: Some(remote),
-    })
+    Ok(update)
 }

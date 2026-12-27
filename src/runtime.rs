@@ -21,7 +21,7 @@ use crate::{
     model::{Backup, Catalog, ConflictMode, Exclusions, Ledger, Restore, now, valid_hash},
     network::{Network, NetworkIssue},
     storage::{management::Removal, save_json, watched_path},
-    wire::Snapshot,
+    wire::{Snapshot, Update},
 };
 
 #[derive(Clone)]
@@ -408,9 +408,7 @@ fn publish(
     layout: &Layout,
 ) -> Result<()> {
     if let Some(net) = network {
-        if !Arc::ptr_eq(&net.shared.source, &engine.ledger.catalog)
-            || net.shared.excluded.body_hits != engine.scanner.excluded.body_hits
-        {
+        if !net.shared.is_current(engine) {
             net.publish(Snapshot::from_engine(engine, layout.name.clone())?);
         }
     } else {
@@ -492,6 +490,30 @@ fn poll_input(
     (command, events.try_recv().is_ok())
 }
 
+pub(crate) fn reconcile_updates(
+    engine: &mut Engine,
+    pending: &mut BTreeMap<String, Update>,
+    restore: Option<&Restore>,
+    approval: Option<&str>,
+) -> Result<usize> {
+    let changed = engine.reconcile_sources(
+        pending.values().filter_map(|update| {
+            Some((
+                update.hello.name.as_str(),
+                update.remote.as_ref()?,
+                update.hello.conflict_mode,
+            ))
+        }),
+        restore,
+        approval,
+    )?;
+    // 承認待ちや保存失敗では既知にせず、同じ入力を再試行できるようにする。
+    for (_, update) in std::mem::take(pending) {
+        update.remember();
+    }
+    Ok(changed)
+}
+
 fn sync_loop(
     layout: &Layout,
     settings: &Settings,
@@ -511,7 +533,7 @@ fn sync_loop(
         ..Default::default()
     };
     let mut network: Option<Network> = None;
-    let mut pending: BTreeMap<String, (Catalog, ConflictMode)> = BTreeMap::new();
+    let mut pending = BTreeMap::new();
     let mut due = clock();
     let mut first_change = None;
     let mut last_change = due;
@@ -573,11 +595,11 @@ fn sync_loop(
                     .retain(|_, peer| now().saturating_sub(peer.seen) < 3600);
                 for (addr, update) in updates {
                     let compatible = update.hello.compatible();
-                    let id = update.hello.id;
+                    let id = update.hello.id.clone();
                     report.peers.insert(
                         id.clone(),
                         PeerStatus {
-                            name: update.hello.name,
+                            name: update.hello.name.clone(),
                             ip: addr.ip().to_string(),
                             seen: now(),
                             compatible,
@@ -585,10 +607,10 @@ fn sync_loop(
                     );
                     if !compatible {
                         pending.remove(&id);
-                    } else if let Some(catalog) = update.remote
+                    } else if update.remote.is_some()
                         && (pending.len() < 4 || pending.contains_key(&id))
                     {
-                        pending.insert(id, (catalog, update.hello.conflict_mode));
+                        pending.insert(id, update);
                         due = due.min(clock());
                     }
                 }
@@ -620,14 +642,9 @@ fn sync_loop(
             } else {
                 None
             };
-        let result = engine.reconcile_sources(
-            pending.iter().map(|(id, (catalog, mode))| {
-                let name = report
-                    .peers
-                    .get(id)
-                    .map_or(id.as_str(), |peer| peer.name.as_str());
-                (name, catalog, *mode)
-            }),
+        let result = reconcile_updates(
+            &mut engine,
+            &mut pending,
             restore,
             approval.take().as_deref(),
         );
@@ -635,7 +652,6 @@ fn sync_loop(
         report.pending_restore = report.pending_delete.is_some() && restore.is_some();
         match result {
             Ok(changed) => {
-                pending.clear();
                 report.synced(&engine, changed);
                 // 画面は最新の報告だけを読むため、後続の成功で途中の失敗を隠さない。
                 report.error = restore_error.clone();
