@@ -50,15 +50,15 @@ pub fn launch(init: Result<Session>, login: bool) {
         ]);
 
         let mut tray = None;
-        let screen = cx.new(|_| {
+        let screen = cx.new(|cx| {
             Screen(init.map(|(lock, layout, settings)| {
                 let result = Tray::new().and_then(|icon| {
                     fs::write(layout.data.join("tray.running"), [])?;
                     tray = Some(icon);
                     Ok(())
                 });
-                Dashboard {
-                    login_issue: crate::startup::login_issue(&layout, &settings),
+                let mut dashboard = Dashboard {
+                    login: Default::default(),
                     worker: Worker::start(layout.clone(), settings.clone()),
                     _lock: lock,
                     layout,
@@ -75,20 +75,31 @@ pub fn launch(init: Result<Session>, login: bool) {
                     failure: result
                         .err()
                         .map(|e| t!("error.tray", error = e).into_owned()),
-                }
+                };
+                dashboard.start_login(super::LoginOp::Check, cx);
+                dashboard
             }))
         });
         let resident = tray.is_some();
         let on_close = screen.downgrade();
         cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() {
+            let windows = cx.windows();
+            let last = windows.is_empty();
+            // プレビューが残っていても、メイン画面を閉じたら検証結果は破棄する。
+            if !windows
+                .into_iter()
+                .any(|window| window.downcast::<Screen>().is_some())
+            {
                 let _ = on_close.update(cx, |screen, _| {
-                    if let Ok(app) = &mut screen.0
-                        && app.manager.take().is_some()
-                    {
-                        app.page = Page::Overview;
+                    if let Ok(app) = &mut screen.0 {
+                        app.draft = None;
+                        if last && app.manager.take().is_some() {
+                            app.page = Page::Overview;
+                        }
                     }
                 });
+            }
+            if last {
                 if resident {
                     cx.request_windowing(WindowingRequest::Headless).detach();
                 } else {

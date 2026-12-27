@@ -5,7 +5,7 @@ use gpui::{
     rgb,
 };
 use rust_i18n::t;
-use std::{fs::File, net::Ipv4Addr};
+use std::{fs::File, net::Ipv4Addr, path::PathBuf, rc::Rc};
 
 use crate::{
     folders::{self, Folders},
@@ -99,13 +99,106 @@ enum Action {
     Open(usize),
 }
 
+#[derive(Default)]
+struct FolderEditor {
+    choices: Option<Folders>,
+    pending: Option<Rc<()>>,
+    task: Option<gpui::Task<()>>,
+}
+
+enum FolderUpdate {
+    Choices(Folders),
+    Apply(Vec<PathBuf>),
+}
+
+impl FolderEditor {
+    fn editable(&mut self) -> Option<&mut Folders> {
+        self.choices.as_mut().filter(|_| self.pending.is_none())
+    }
+
+    fn begin(&mut self) -> Option<Rc<()>> {
+        if self.pending.is_some() {
+            return None;
+        }
+        Some(self.pending.insert(Rc::new(())).clone())
+    }
+
+    // 同じ選択で開き直しても、閉じた画面の結果は採用しない。
+    fn finish(&mut self, request: &Rc<()>) -> bool {
+        if self
+            .pending
+            .take_if(|active| Rc::ptr_eq(active, request))
+            .is_none()
+        {
+            return false;
+        }
+        self.task = None;
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginOp {
+    Check,
+    Repair(LoginIssue),
+    Toggle(bool),
+    Setup,
+}
+
+impl LoginOp {
+    // OS の応答待ちに言語や同期先が変わっても、以前の設定で上書きしない。
+    fn settings(self, current: &Settings, proposed: Option<&Settings>) -> Option<Settings> {
+        match self {
+            Self::Toggle(auto_start) => Some(Settings {
+                auto_start,
+                ..current.clone()
+            }),
+            Self::Setup if !current.configured() && current.auto_start => {
+                let proposal = proposed?;
+                Some(Settings {
+                    key: proposal.key.clone(),
+                    local_only: proposal.local_only,
+                    enabled: proposal.enabled,
+                    manual: proposal.manual,
+                    ..current.clone()
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Login {
+    issue: Option<LoginIssue>,
+    pending: Option<LoginOp>,
+}
+
+impl Login {
+    fn begin(&mut self, op: LoginOp) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.pending = Some(op);
+        true
+    }
+
+    fn finish(&mut self, op: LoginOp, result: Result<Option<LoginIssue>>) -> Result<()> {
+        if self.pending == Some(op) {
+            self.pending = None;
+            self.issue = result?;
+        }
+        Ok(())
+    }
+}
+
 struct Dashboard {
     _lock: File,
     layout: Layout,
     settings: Settings,
-    login_issue: Option<LoginIssue>,
+    login: Login,
     proposed: Option<Settings>,
-    draft: Option<Folders>,
+    draft: Option<FolderEditor>,
     manager: Option<Box<management::Manager>>,
     worker: Worker,
     report: Report,
@@ -256,8 +349,76 @@ fn styled_button(
 }
 
 impl Dashboard {
+    fn start_login(&mut self, op: LoginOp, cx: &mut Context<Screen>) {
+        let check = if op == LoginOp::Check {
+            let Some(check) = crate::startup::login_issue(&self.layout, &self.settings) else {
+                return;
+            };
+            #[cfg(target_os = "macos")]
+            let check = cx.background_spawn(check);
+            Some(check)
+        } else {
+            None
+        };
+        if !self.login.begin(op) {
+            return;
+        }
+        let layout = self.layout.clone();
+        // Windows の有効化要求は UI スレッドから出し、完了までイベント処理を続ける。
+        cx.spawn(async move |this, cx| {
+            let result = if let Some(check) = check {
+                Ok(check.await)
+            } else if let LoginOp::Repair(issue) = op {
+                crate::startup::repair_login(&layout, issue).await
+            } else {
+                let enable = op != LoginOp::Toggle(false);
+                crate::startup::save(&layout, enable, || {
+                    this.update(cx, |screen, _| match &mut screen.0 {
+                        Ok(app) if app.login.pending == Some(op) => app.save_login(op),
+                        _ => Ok(false),
+                    })
+                    .unwrap_or(Ok(false))
+                })
+                .await
+                .map(|()| None)
+            };
+            let _ = this.update(cx, |screen, cx| {
+                if let Ok(app) = &mut screen.0 {
+                    if let Err(error) = app.login.finish(op, result) {
+                        app.failure = Some(format!("{error:#}"));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_login(&mut self, op: LoginOp) -> Result<bool> {
+        let Some(next) = op.settings(&self.settings, self.proposed.as_ref()) else {
+            return Ok(false);
+        };
+        self.layout.save(&next)?;
+        if op == LoginOp::Setup {
+            // 保存後のワーカーエラーでは、保存済み設定と一致する登録を維持する。
+            if let Err(error) = self.apply_configuration(next) {
+                self.failure = Some(format!("{error:#}"));
+            }
+        } else {
+            if let Some(proposal) = self.proposed.as_mut() {
+                proposal.auto_start = next.auto_start;
+            }
+            self.settings = next;
+        }
+        Ok(true)
+    }
+
     fn configure(&mut self, settings: Settings) -> Result<()> {
-        crate::startup::save(&self.layout, &self.settings, &settings)?;
+        self.layout.save(&settings)?;
+        self.apply_configuration(settings)
+    }
+
+    fn apply_configuration(&mut self, settings: Settings) -> Result<()> {
         self.worker
             .send(Command::Configure(settings.clone()))
             .context(t!("error.resume"))?;
@@ -273,6 +434,54 @@ impl Dashboard {
             self.page = Page::Overview;
         }
         Ok(())
+    }
+
+    fn check_folders(
+        &mut self,
+        cx: &mut Context<Screen>,
+        work: impl Future<Output = Result<FolderUpdate>> + Send + 'static,
+    ) {
+        let Some(editor) = &mut self.draft else {
+            return;
+        };
+        let Some(request) = editor.begin() else {
+            return;
+        };
+        let check = cx.background_spawn(work);
+        editor.task = Some(cx.spawn(async move |this, cx| {
+            let result = check.await;
+            let _ = this.update(cx, |screen, cx| {
+                if let Ok(app) = &mut screen.0
+                    && let Some(editor) = &mut app.draft
+                    && editor.finish(&request)
+                {
+                    match result {
+                        Ok(FolderUpdate::Choices(choices)) => editor.choices = Some(choices),
+                        Ok(FolderUpdate::Apply(folders)) => {
+                            // 検証中にトレイから変更された設定も引き継ぐ。
+                            if !app.settings.configured() {
+                                app.settings.folders = folders;
+                                app.draft = None;
+                            } else if let Err(error) = app.configure(Settings {
+                                folders,
+                                ..app.settings.clone()
+                            }) {
+                                app.failure = Some(format!("{error:#}"));
+                            } else {
+                                app.draft = None;
+                            }
+                        }
+                        Err(error) => {
+                            if editor.choices.is_none() {
+                                app.draft = None;
+                            }
+                            app.failure = Some(format!("{error:#}"));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn handle(
@@ -335,84 +544,79 @@ impl Dashboard {
                 self.page = page;
             }
             Action::AutoStart => {
-                if let Some(issue) = self.login_issue {
-                    self.login_issue = crate::startup::repair_login(&self.layout, issue)?;
+                if self.login.pending.is_some() {
                     return Ok(());
                 }
-                let mut next = self.settings.clone();
-                next.auto_start = !next.auto_start;
-                if next.configured() {
-                    crate::startup::save(&self.layout, &self.settings, &next)?;
+                let op = LoginOp::Toggle(!self.settings.auto_start);
+                if let Some(issue) = self.login.issue {
+                    self.start_login(LoginOp::Repair(issue), cx);
+                } else if self.settings.configured() {
+                    self.start_login(op, cx);
                 } else {
-                    self.layout.save(&next)?;
+                    self.save_login(op)?;
                 }
-                if let Some(proposal) = self.proposed.as_mut() {
-                    proposal.auto_start = next.auto_start;
-                }
-                self.settings = next;
             }
             Action::EditFolders => {
-                self.proposed = None;
-                self.draft = Some(Folders::new(&self.layout, &self.settings.folders)?);
+                if self.draft.is_none() {
+                    self.proposed = None;
+                    self.draft = Some(FolderEditor::default());
+                    let layout = self.layout.clone();
+                    let selected = self.settings.folders.clone();
+                    self.check_folders(cx, async move {
+                        Folders::new(&layout, &selected).map(FolderUpdate::Choices)
+                    });
+                }
             }
             Action::CloseFolders => self.draft = None,
             Action::Select(i) => {
-                if let Some(draft) = &mut self.draft {
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
                     draft.toggle(i);
                 }
             }
             Action::ApplyFolders => {
-                if let Some(draft) = &self.draft {
-                    let folders = draft.checked(&self.layout.data)?;
-                    if !self.settings.configured() {
-                        self.settings.folders = folders;
-                    } else {
-                        self.configure(Settings {
-                            folders,
-                            ..self.settings.clone()
-                        })?;
-                    }
-                    self.draft = None;
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let draft = draft.clone();
+                    let data = self.layout.data.clone();
+                    self.check_folders(
+                        cx,
+                        async move { draft.checked(&data).map(FolderUpdate::Apply) },
+                    );
                 }
             }
             Action::Paste => {
-                let text = clipboard(cx);
-                let path = std::path::Path::new(text.trim().trim_matches('"'));
-                let absolute = match path.strip_prefix("~") {
-                    Ok(relative) => self.layout.home.join(relative),
-                    Err(_) => path.to_owned(),
-                };
-                if let Some(draft) = &mut self.draft {
-                    draft.add(absolute)?;
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let mut draft = draft.clone();
+                    let text = clipboard(cx);
+                    let path = std::path::Path::new(text.trim().trim_matches('"'));
+                    let absolute = match path.strip_prefix("~") {
+                        Ok(relative) => self.layout.home.join(relative),
+                        Err(_) => path.to_owned(),
+                    };
+                    self.check_folders(cx, async move {
+                        draft.add(absolute)?;
+                        Ok(FolderUpdate::Choices(draft))
+                    });
                 }
             }
             Action::Pick => {
-                let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: true,
-                    prompt: Some(t!("folders.picker").into()),
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = prompt.await;
-                    let _ = this.update(cx, |screen, cx| {
-                        if let Ok(app) = &mut screen.0
-                            && let Some(draft) = &mut app.draft
-                        {
-                            app.failure = match result {
-                                Ok(Ok(Some(paths))) => paths
-                                    .into_iter()
-                                    .try_for_each(|p| draft.add(p))
-                                    .err()
-                                    .map(|e| e.to_string()),
-                                Ok(Ok(None)) => None,
-                                _ => Some(t!("error.picker").into()),
-                            };
-                            cx.notify();
-                        }
+                if let Some(draft) = self.draft.as_mut().and_then(FolderEditor::editable) {
+                    let mut draft = draft.clone();
+                    let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: true,
+                        prompt: Some(t!("folders.picker").into()),
                     });
-                })
-                .detach();
+                    self.check_folders(cx, async move {
+                        let Ok(Ok(paths)) = prompt.await else {
+                            anyhow::bail!(t!("error.picker"));
+                        };
+                        for path in paths.unwrap_or_default() {
+                            draft.add(path)?;
+                        }
+                        Ok(FolderUpdate::Choices(draft))
+                    });
+                }
             }
             Action::Offset(offset) => self.offset = offset,
             Action::Compare(backup) => self.history.compare(backup, &self.report, &self.layout, cx),
@@ -439,6 +643,9 @@ impl Dashboard {
                 self.proposed = None;
             }
             Action::Local | Action::Create | Action::Join => {
+                if self.login.pending == Some(LoginOp::Setup) {
+                    return Ok(());
+                }
                 let key = match action {
                     Action::Local => String::new(),
                     Action::Create => random_key()?,
@@ -454,7 +661,12 @@ impl Dashboard {
             }
             Action::Cancel => self.proposed = None,
             Action::Accept => {
-                self.configure(self.proposed.clone().context(t!("error.no_group"))?)?
+                let next = self.proposed.clone().context(t!("error.no_group"))?;
+                if !self.settings.configured() && next.auto_start {
+                    self.start_login(LoginOp::Setup, cx);
+                } else {
+                    self.configure(next)?;
+                }
             }
             Action::Toggle => self.configure(Settings {
                 enabled: !self.settings.enabled,
@@ -624,10 +836,21 @@ impl Dashboard {
         )
     }
 
-    fn edit_folders(&self, draft: &Folders, cx: &Context<Screen>) -> Div {
-        let mut list = card()
-            .child(bold(t!("folders.title"), 19., INK))
-            .child(label(t!("folders.description"), 13., MUTED));
+    fn edit_folders(&self, editor: &FolderEditor, cx: &Context<Screen>) -> Div {
+        let cancel = button(
+            t!("common.cancel"),
+            "history",
+            false,
+            Action::CloseFolders,
+            cx,
+        );
+        let mut list = card().child(bold(t!("folders.title"), 19., INK));
+        let Some(draft) = editor.choices.as_ref().filter(|_| editor.pending.is_none()) else {
+            return list
+                .child(label(t!("folders.checking"), 14., MUTED))
+                .child(row().child(cancel));
+        };
+        list = list.child(label(t!("folders.description"), 13., MUTED));
         for (i, path) in draft.candidates.iter().enumerate() {
             let selected = draft.selected.contains(path);
             let entry = row()
@@ -666,13 +889,7 @@ impl Dashboard {
                         Action::ApplyFolders,
                         cx,
                     ))
-                    .child(button(
-                        t!("common.cancel"),
-                        "history",
-                        false,
-                        Action::CloseFolders,
-                        cx,
-                    )),
+                    .child(cancel),
             )
     }
 
@@ -758,6 +975,20 @@ impl Dashboard {
     }
 
     fn pairing(&self, cx: &Context<Screen>) -> Div {
+        if self.login.pending == Some(LoginOp::Setup) {
+            return card().child(label(t!("preview.loading"), 14., MUTED)).when(
+                self.proposed.is_some(),
+                |d| {
+                    d.child(button(
+                        t!("common.cancel"),
+                        "history",
+                        false,
+                        Action::Cancel,
+                        cx,
+                    ))
+                },
+            );
+        }
         if let Some(proposal) = &self.proposed {
             let confirmation = if proposal.local_only {
                 card()
@@ -804,8 +1035,16 @@ impl Dashboard {
             })
     }
 
-    fn login_switch(&self, cx: &Context<Screen>) -> impl IntoElement {
-        let on = self.settings.auto_start && self.login_issue.is_none();
+    fn login_switch(&self, cx: &Context<Screen>) -> gpui::AnyElement {
+        if self.login.pending.is_some() {
+            return row()
+                .justify_between()
+                .py_1()
+                .child(bold(t!("startup.label"), 14., INK))
+                .child(label(t!("preview.loading"), 13., MUTED))
+                .into_any_element();
+        }
+        let on = self.settings.auto_start && self.login.issue.is_none();
         let content = row()
             .gap_3()
             .py_1()
@@ -814,7 +1053,7 @@ impl Dashboard {
                     .flex_1()
                     .child(bold(t!("startup.label"), 14., INK))
                     .child(label(
-                        match self.login_issue {
+                        match self.login.issue {
                             Some(LoginIssue::Missing) => t!("startup.missing"),
                             Some(LoginIssue::Other) => t!("startup.other"),
                             Some(LoginIssue::Unreadable) => t!("startup.unreadable"),
@@ -835,7 +1074,7 @@ impl Dashboard {
                 if on { TEAL } else { MUTED },
             ))
             .child(switch(on));
-        clickable("login-switch", content, Action::AutoStart, cx)
+        clickable("login-switch", content, Action::AutoStart, cx).into_any_element()
     }
 
     fn invisible_switch(&self, cx: &Context<Screen>) -> Div {
@@ -1321,4 +1560,74 @@ fn disabling_invisible_exclusion_requires_a_separate_confirmation() {
 fn confirmation_buttons_can_be_built_without_reapplying_hover_styles() {
     let _ = warning_button(t!("invisible.disable"), "filter");
     let _ = warning_button(t!("rules.remove"), "trash");
+}
+
+#[test]
+fn cancelled_folder_checks_cannot_update_a_reopened_editor() {
+    let choices = || Folders {
+        candidates: vec!["Work".into()],
+        selected: vec!["Work".into()],
+    };
+    let mut first = FolderEditor {
+        choices: Some(choices()),
+        ..Default::default()
+    };
+    let cancelled = first.begin().unwrap();
+    assert!(first.begin().is_none());
+    assert!(first.editable().is_none());
+    drop(first);
+
+    let mut reopened = FolderEditor {
+        choices: Some(choices()),
+        ..Default::default()
+    };
+    let active = reopened.begin().unwrap();
+    assert!(!reopened.finish(&cancelled));
+    assert!(reopened.editable().is_none());
+    assert!(reopened.finish(&active));
+    reopened.editable().unwrap().toggle(0);
+    assert!(!reopened.finish(&active));
+    assert!(reopened.editable().unwrap().selected.is_empty());
+}
+
+#[test]
+fn login_requests_are_serial_and_late_replies_are_ignored() {
+    let mut login = Login::default();
+    assert!(login.begin(LoginOp::Check));
+    assert!(!login.begin(LoginOp::Toggle(false)));
+    login
+        .finish(LoginOp::Check, Ok(Some(LoginIssue::Missing)))
+        .unwrap();
+    let repair = LoginOp::Repair(LoginIssue::Missing);
+    assert!(login.begin(repair));
+    assert!(!login.begin(repair));
+    login.finish(LoginOp::Check, Ok(None)).unwrap();
+    assert_eq!(login.issue, Some(LoginIssue::Missing));
+    assert_eq!(login.pending, Some(repair));
+    assert!(
+        login
+            .finish(repair, Err(anyhow::anyhow!("denied")))
+            .is_err()
+    );
+    assert_eq!(login.issue, Some(LoginIssue::Missing));
+    assert_eq!(login.pending, None);
+}
+
+#[test]
+fn login_completion_preserves_newer_edits_and_respects_cancelled_setup() {
+    let original = Settings::default();
+    let proposal = Settings {
+        local_only: true,
+        enabled: true,
+        ..original.clone()
+    };
+    let current = Settings {
+        hide_excluded_skills: true,
+        ..original
+    };
+    assert!(LoginOp::Setup.settings(&current, None).is_none());
+    let configured = LoginOp::Setup.settings(&current, Some(&proposal)).unwrap();
+    assert!(configured.local_only && configured.enabled && configured.hide_excluded_skills);
+    let updated = LoginOp::Toggle(false).settings(&configured, None).unwrap();
+    assert!(!updated.auto_start && updated.hide_excluded_skills && updated.enabled);
 }

@@ -174,6 +174,7 @@
   "filter.preset": "%{n}か月",
   "folders.add": "フォルダを追加",
   "folders.apply": "選択を適用",
+  "folders.checking": "フォルダを確認しています…",
   "folders.choose": "この PC で同期するスキルを選べます。",
   "folders.custom": "カスタム",
   "folders.description": "選択したフォルダの間でスキルを同期します。チェックを外しても、その場所のファイルは残ります。",

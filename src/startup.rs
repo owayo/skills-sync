@@ -17,58 +17,76 @@ fn isolated() -> bool {
 }
 
 // 保存した希望と実際の登録は分けて扱う。ほかの設定の保存で希望を消さない。
-pub fn login_issue(layout: &Layout, settings: &Settings) -> Option<LoginIssue> {
-    check_login(settings, isolated(), || {
-        registration(&layout.home, &std::env::current_exe()?)
+pub fn login_issue(
+    layout: &Layout,
+    settings: &Settings,
+) -> Option<impl Future<Output = Option<LoginIssue>> + use<>> {
+    let home = layout.home.clone();
+    check_login(settings, isolated(), async move {
+        registration(&home, &std::env::current_exe()?).await
     })
 }
 
-fn check_login(
+fn check_login<F: Future<Output = Result<Option<LoginIssue>>>>(
     settings: &Settings,
     isolated: bool,
-    inspect: impl FnOnce() -> Result<Option<LoginIssue>>,
-) -> Option<LoginIssue> {
+    inspect: F,
+) -> Option<impl Future<Output = Option<LoginIssue>> + use<F>> {
     if isolated || !settings.configured() || !settings.auto_start {
         return None;
     }
-    inspect().unwrap_or(Some(LoginIssue::Unreadable))
+    Some(async move { inspect.await.unwrap_or(Some(LoginIssue::Unreadable)) })
 }
 
-pub fn repair_login(layout: &Layout, issue: LoginIssue) -> Result<Option<LoginIssue>> {
+pub async fn repair_login(layout: &Layout, issue: LoginIssue) -> Result<Option<LoginIssue>> {
     if isolated() {
         return Ok(None);
     }
-    repair(&layout.home, &std::env::current_exe()?, issue).context(msg("error.start_login"))
+    repair(&layout.home, &std::env::current_exe()?, issue)
+        .await
+        .context(msg("error.start_login"))
 }
 
-fn repair(home: &Path, exe: &Path, issue: LoginIssue) -> Result<Option<LoginIssue>> {
+async fn repair(home: &Path, exe: &Path, issue: LoginIssue) -> Result<Option<LoginIssue>> {
     // 確認後に登録が変わっていれば、まず新しい状態を表示する。
-    let current = registration(home, exe)?;
+    let current = registration(home, exe).await?;
     if current != Some(issue) {
         return Ok(current);
     }
-    register(home, exe, true)?;
+    register(home, exe, true).await?;
     Ok(None)
 }
 
-pub fn save(layout: &Layout, previous: &Settings, next: &Settings) -> Result<()> {
-    let before = previous.configured() && previous.auto_start;
-    let changed = before != next.auto_start;
+pub async fn save(
+    layout: &Layout,
+    enable: bool,
+    commit: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
     // 検証用ホームを指定したときは、実際のユーザーのログイン項目を変更しない。
-    if !changed || isolated() {
-        return layout.save(next);
+    if isolated() {
+        commit()?;
+        return Ok(());
     }
     let exe = std::env::current_exe()?;
-    register(&layout.home, &exe, next.auto_start).context(msg("error.start_login"))?;
-    if let Err(error) = layout.save(next) {
-        register(&layout.home, &exe, before).context(msg("error.undo_login"))?;
-        return Err(error);
+    change_login(enable, |on| register(&layout.home, &exe, on), commit).await
+}
+
+async fn change_login<F: Future<Output = Result<()>>>(
+    enable: bool,
+    mut change: impl FnMut(bool) -> F,
+    commit: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    change(enable).await.context(msg("error.start_login"))?;
+    let saved = commit();
+    // 保存失敗と、OS の応答待ちに初回設定が取り消された場合は元の登録に戻す。
+    if !matches!(saved, Ok(true)) {
+        change(!enable).await.context(msg("error.undo_login"))?;
     }
-    Ok(())
+    saved.map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
-fn registration(home: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
+async fn registration(home: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
     let file = home.join(format!("Library/LaunchAgents/{ID}.plist"));
     if !file.try_exists()? {
         return Ok(Some(LoginIssue::Missing));
@@ -84,7 +102,7 @@ fn registration(home: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
 }
 
 #[cfg(target_os = "macos")]
-fn register(home: &Path, exe: &Path, enable: bool) -> Result<()> {
+async fn register(home: &Path, exe: &Path, enable: bool) -> Result<()> {
     use std::fs;
     let agents = home.join("Library/LaunchAgents");
     let file = agents.join(format!("{ID}.plist"));
@@ -112,7 +130,7 @@ fn register(home: &Path, exe: &Path, enable: bool) -> Result<()> {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
-fn packaged_task() -> Result<Option<windows::ApplicationModel::StartupTask>> {
+async fn packaged_task() -> Result<Option<windows::ApplicationModel::StartupTask>> {
     use windows::{
         ApplicationModel::StartupTask,
         Win32::{
@@ -125,9 +143,7 @@ fn packaged_task() -> Result<Option<windows::ApplicationModel::StartupTask>> {
     // SAFETY: the size query writes only to len and takes no name buffer.
     match unsafe { GetCurrentPackageFullName(&mut len, None) } {
         APPMODEL_ERROR_NO_PACKAGE => Ok(None),
-        ERROR_INSUFFICIENT_BUFFER => {
-            Ok(Some(StartupTask::GetAsync(h!("SkillsSyncLogin"))?.join()?))
-        }
+        ERROR_INSUFFICIENT_BUFFER => Ok(Some(StartupTask::GetAsync(h!("SkillsSyncLogin"))?.await?)),
         error => Err(windows::core::Error::from(error.to_hresult()).into()),
     }
 }
@@ -145,9 +161,9 @@ fn run_command(exe: &Path) -> Result<String> {
 }
 
 #[cfg(windows)]
-fn registration(_: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
+async fn registration(_: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
     use windows_registry::CURRENT_USER;
-    if let Some(task) = packaged_task()? {
+    if let Some(task) = packaged_task().await? {
         return Ok((!task_enabled(task.State()?)).then_some(LoginIssue::Missing));
     }
     match CURRENT_USER
@@ -161,12 +177,12 @@ fn registration(_: &Path, exe: &Path) -> Result<Option<LoginIssue>> {
 }
 
 #[cfg(windows)]
-fn register(_: &Path, exe: &Path, enable: bool) -> Result<()> {
+async fn register(_: &Path, exe: &Path, enable: bool) -> Result<()> {
     use windows_registry::CURRENT_USER;
     // MSIX のインストール先は更新ごとに変わる。登録はパッケージに紐付ける。
-    if let Some(task) = packaged_task()? {
+    if let Some(task) = packaged_task().await? {
         let state = if enable {
-            task.RequestEnableAsync()?.join()?
+            task.RequestEnableAsync()?.await?
         } else {
             task.Disable()?;
             task.State()?
@@ -198,6 +214,15 @@ fn startup_tracks_windows_policy_and_user_choices() {
     assert!(!task_enabled(State::DisabledByPolicy));
 }
 
+#[cfg(test)]
+fn ready<F: Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("unexpected pending operation"),
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn login_item_is_per_user_and_reversible() {
@@ -205,7 +230,7 @@ fn login_item_is_per_user_and_reversible() {
     let exe = home
         .path()
         .join("Example & Test.app/Contents/MacOS/skills-sync");
-    register(home.path(), &exe, true).unwrap();
+    ready(register(home.path(), &exe, true)).unwrap();
     let path = home.path().join(format!("Library/LaunchAgents/{ID}.plist"));
     let job = plist::Value::from_file(&path).unwrap();
     let keys = job.as_dictionary().unwrap();
@@ -213,28 +238,76 @@ fn login_item_is_per_user_and_reversible() {
     let args = keys["ProgramArguments"].as_array().unwrap();
     assert_eq!(args[0].as_string(), exe.to_str());
     assert_eq!(args[1].as_string(), Some("--login"));
-    register(home.path(), &exe, false).unwrap();
-    register(home.path(), &exe, false).unwrap();
+    ready(register(home.path(), &exe, false)).unwrap();
+    ready(register(home.path(), &exe, false)).unwrap();
     assert!(!path.exists());
 }
 
-#[cfg(test)]
 #[test]
 fn login_check_respects_saved_preferences_and_isolation() {
     let mut settings = Settings::default();
-    assert_eq!(check_login(&settings, false, || panic!()), None);
+    let never = || async { panic!("unexpected login check") };
+    assert!(check_login(&settings, false, never()).is_none());
     settings.local_only = true;
-    assert_eq!(check_login(&settings, true, || panic!()), None);
+    assert!(check_login(&settings, true, never()).is_none());
     settings.auto_start = false;
-    assert_eq!(check_login(&settings, false, || panic!()), None);
+    assert!(check_login(&settings, false, never()).is_none());
     settings.auto_start = true;
     for issue in [None, Some(LoginIssue::Missing), Some(LoginIssue::Other)] {
-        assert_eq!(check_login(&settings, false, || Ok(issue)), issue);
+        assert_eq!(
+            ready(check_login(&settings, false, async { Ok(issue) }).unwrap()),
+            issue
+        );
     }
     assert_eq!(
-        check_login(&settings, false, || anyhow::bail!("read failed")),
+        ready(check_login(&settings, false, async { anyhow::bail!("read failed") }).unwrap()),
         Some(LoginIssue::Unreadable)
     );
+}
+
+#[test]
+fn login_check_yields_until_the_os_replies() {
+    use std::{
+        cell::Cell,
+        task::{Context, Poll, Waker},
+    };
+    let settings = Settings {
+        local_only: true,
+        ..Settings::default()
+    };
+    let reply = Cell::new(false);
+    let inspect = std::future::poll_fn(|_| {
+        if reply.get() {
+            Poll::Ready(Ok(Some(LoginIssue::Missing)))
+        } else {
+            Poll::Pending
+        }
+    });
+    let mut check = std::pin::pin!(check_login(&settings, false, inspect).unwrap());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(check.as_mut().poll(&mut cx).is_pending());
+    reply.set(true);
+    assert_eq!(
+        check.as_mut().poll(&mut cx),
+        Poll::Ready(Some(LoginIssue::Missing))
+    );
+}
+
+#[test]
+fn denied_or_uncommitted_changes_do_not_leave_a_new_login_item() {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let change = |enable| {
+        calls.borrow_mut().push(enable);
+        std::future::ready(Ok(()))
+    };
+    assert!(ready(change_login(true, change, || anyhow::bail!("save failed"))).is_err());
+    assert_eq!(calls.take(), [true, false]);
+    ready(change_login(false, change, || Ok(false))).unwrap();
+    assert_eq!(calls.take(), [false, true]);
+    ready(change_login(true, change, || Ok(true))).unwrap();
+    assert_eq!(calls.take(), [true]);
+    let denied = |_| async { anyhow::bail!("denied") };
+    assert!(ready(change_login(true, denied, || panic!("must not save"))).is_err());
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -253,25 +326,29 @@ fn reinstall_keeps_the_preference_but_requires_explicit_registration() {
         ..layout.load().unwrap()
     };
     layout.save(&settings).unwrap();
-    let reopen = || check_login(&layout.load().unwrap(), false, || registration(home, &exe));
+    let reopen =
+        || ready(check_login(&layout.load().unwrap(), false, registration(home, &exe)).unwrap());
 
-    register(home, &exe, true).unwrap();
+    ready(register(home, &exe, true)).unwrap();
     assert_eq!(reopen(), None);
-    register(home, &exe, false).unwrap();
+    ready(register(home, &exe, false)).unwrap();
     assert_eq!(reopen(), Some(LoginIssue::Missing));
     assert!(layout.load().unwrap().auto_start);
-    assert_eq!(repair(home, &exe, LoginIssue::Missing).unwrap(), None);
+    assert_eq!(
+        ready(repair(home, &exe, LoginIssue::Missing)).unwrap(),
+        None
+    );
     assert_eq!(reopen(), None);
 
     // 画面を開いた後に別のコピーが登録されても、未登録のままとみなさない。
     let other = home.join("Other.app/Contents/MacOS/skills-sync");
-    register(home, &other, true).unwrap();
+    ready(register(home, &other, true)).unwrap();
     assert_eq!(
-        repair(home, &exe, LoginIssue::Missing).unwrap(),
+        ready(repair(home, &exe, LoginIssue::Missing)).unwrap(),
         Some(LoginIssue::Other)
     );
     assert_eq!(reopen(), Some(LoginIssue::Other));
-    assert_eq!(registration(home, &other).unwrap(), None);
-    assert_eq!(repair(home, &exe, LoginIssue::Other).unwrap(), None);
+    assert_eq!(ready(registration(home, &other)).unwrap(), None);
+    assert_eq!(ready(repair(home, &exe, LoginIssue::Other)).unwrap(), None);
     assert_eq!(reopen(), None);
 }

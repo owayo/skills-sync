@@ -1,7 +1,14 @@
 use super::*;
-use crate::model::{Blob, ReviewReason, SkillConflict, Source, Tree, skill_files, text};
+use crate::model::{
+    Blob, Catalog, ReviewReason, SkillConflict, Source, Tree, skill_files, skill_range, text,
+};
 use gpui::{ListAlignment, ListState, Task, list};
-use std::{collections::BTreeSet, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::Path,
+    rc::Rc,
+    sync::{Arc, Weak},
+};
 
 #[derive(Default)]
 pub(super) struct History {
@@ -21,11 +28,116 @@ pub(super) enum Choice {
 struct SkillReview {
     event: Arc<SkillConflict>,
     current: Arc<Tree>,
-    index: Option<usize>,
+    summaries: Vec<CopySummary>,
+    preview: Option<SkillPreview>,
     offset: usize,
+    check: RefCell<ReviewCheck>,
+}
+
+struct CopySummary {
+    modified: Option<u64>,
+    current: bool,
+}
+
+#[derive(Default)]
+struct ReviewCheck {
+    catalog: Weak<Catalog>,
+    history: Weak<Vec<Backup>>,
+    same_files: bool,
+    available: bool,
+}
+
+struct SkillPreview {
+    index: usize,
+    paths: Vec<String>,
+    added: usize,
+    removed: usize,
+}
+
+impl SkillPreview {
+    fn new(index: usize, current: &Tree, target: &Tree) -> Self {
+        // 両方のマップはパス順。削除を挟みながら、差分のある行だけを残す。
+        let mut before = current.iter().peekable();
+        let mut paths = Vec::new();
+        let (mut added, mut removed) = (0, 0);
+        for (path, after) in target {
+            while let Some((deleted, _)) = before.next_if(|(p, _)| *p < path) {
+                paths.push(deleted.clone());
+                removed += 1;
+            }
+            match before.next_if(|(p, _)| *p == path) {
+                Some((_, old)) if old == after => continue,
+                None => added += 1,
+                _ => {}
+            }
+            paths.push(path.clone());
+        }
+        removed += before.len();
+        paths.extend(before.map(|(path, _)| path.clone()));
+        Self {
+            index,
+            paths,
+            added,
+            removed,
+        }
+    }
 }
 
 impl SkillReview {
+    fn new(event: Arc<SkillConflict>, report: &Report) -> Self {
+        let current = skill_files(&report.catalog, &event.name);
+        let summaries = event
+            .copies
+            .iter()
+            .map(|copy| CopySummary {
+                modified: copy.modified.values().copied().max(),
+                current: event.pending.is_none() && copy.files == current,
+            })
+            .collect();
+        Self {
+            event,
+            current: Arc::new(current),
+            summaries,
+            preview: None,
+            offset: 0,
+            check: RefCell::new(ReviewCheck {
+                catalog: Arc::downgrade(&report.catalog),
+                same_files: true,
+                ..Default::default()
+            }),
+        }
+    }
+
+    // 報告が保持する版が変わったときだけ、比較元と保留状態を再確認する。
+    // 古いカタログや履歴全体はプレビューのために保持しない。
+    fn is_current(&self, report: &Report) -> bool {
+        let mut check = self.check.borrow_mut();
+        let catalog = Arc::downgrade(&report.catalog);
+        if !check.catalog.ptr_eq(&catalog) {
+            check.same_files = report
+                .catalog
+                .range(skill_range(&self.event.name))
+                .filter_map(|(path, v)| Some((path, v.value.as_ref()?)))
+                .eq(self.current.iter());
+            check.catalog = catalog;
+        }
+        let history = Arc::downgrade(&report.history);
+        if !check.history.ptr_eq(&history) {
+            let mut events = report
+                .history
+                .iter()
+                .filter_map(|entry| entry.skill.as_ref());
+            check.available = events.clone().any(|event| Arc::ptr_eq(event, &self.event))
+                && !events.any(|event| {
+                    event.pending.is_some()
+                        && event.name == self.event.name
+                        && event.id != self.event.id
+                });
+            check.history = history;
+        }
+        check.same_files && check.available
+    }
+
     // 初回スキャンでは、比較できる同期済みの版がないことがある。
     fn baseline(&self) -> &Tree {
         if self.event.pending.is_some()
@@ -89,16 +201,16 @@ impl History {
         self.comparison = None;
         match choice {
             Choice::Open(event) => {
-                self.review = Some(SkillReview {
-                    current: Arc::new(skill_files(&report.catalog, &event.name)),
-                    event,
-                    index: None,
-                    offset: 0,
-                });
+                self.review = Some(SkillReview::new(event, report));
             }
             Choice::Preview(index) => {
-                if let Some(review) = &mut self.review {
-                    review.index = Some(index);
+                if let Some(review) = &mut self.review
+                    && let Some(copy) = review.event.copies.get(index)
+                {
+                    if review.preview.as_ref().is_none_or(|p| p.index != index) {
+                        review.preview =
+                            Some(SkillPreview::new(index, review.baseline(), &copy.files));
+                    }
                     review.offset = 0;
                 }
             }
@@ -213,7 +325,11 @@ impl Dashboard {
         event: &Arc<SkillConflict>,
         cx: &Context<Screen>,
     ) -> Div {
-        let review = self.history.review.as_ref().filter(|r| r.event == *event);
+        let review = self
+            .history
+            .review
+            .as_ref()
+            .filter(|r| Arc::ptr_eq(&r.event, event));
         let status = if event.pending.is_some() {
             t!("conflict.pending")
         } else if event.selected.is_some() {
@@ -271,7 +387,7 @@ impl Dashboard {
             panel = panel.child(label(detail, 13., MUTED));
         }
         let Some(review) = review else { return panel };
-        if *review.current != skill_files(&self.report.catalog, &event.name) {
+        if !review.is_current(&self.report) {
             return panel.child(label(t!("error.skill_changed"), 13., 0x993b26));
         }
         if event.pending.is_some() && review.current.is_empty() {
@@ -289,7 +405,7 @@ impl Dashboard {
                 Source::Synced => ("history", t!("history.synced").into_owned()),
                 Source::BeforeChoice => ("history", t!("history.before").into_owned()),
             };
-            let selected = review.index == Some(index);
+            let selected = review.preview.as_ref().is_some_and(|p| p.index == index);
             let files = if copy.files.is_empty() {
                 t!("history.deleted").into_owned()
             } else {
@@ -312,7 +428,7 @@ impl Dashboard {
                         .child(label(
                             t!(
                                 "conflict.skill_time",
-                                time = source_time(copy.modified.values().copied().max())
+                                time = source_time(review.summaries[index].modified)
                             ),
                             12.,
                             MUTED,
@@ -321,7 +437,7 @@ impl Dashboard {
             if event.selected == Some(index) {
                 line = line.child(badge(t!("history.chosen"), true));
             }
-            if event.pending.is_none() && copy.files == *review.current {
+            if review.summaries[index].current {
                 line = line.child(label(t!("history.current"), 12., MUTED));
             }
             panel = panel.child(clickable(
@@ -339,8 +455,8 @@ impl Dashboard {
                 cx,
             ));
         }
-        if let Some(index) = review.index {
-            panel = panel.child(self.skill_preview(backup, review, index, cx));
+        if let Some(preview) = &review.preview {
+            panel = panel.child(self.skill_preview(backup, review, preview, cx));
         }
         panel
     }
@@ -349,38 +465,26 @@ impl Dashboard {
         &self,
         backup: &Backup,
         review: &SkillReview,
-        index: usize,
+        preview: &SkillPreview,
         cx: &Context<Screen>,
     ) -> Div {
         const PAGE: usize = 8;
+        let index = preview.index;
         let current = review.baseline();
         let copy = &review.event.copies[index];
         let target = &copy.files;
-        let paths: BTreeSet<_> = current
-            .keys()
-            .chain(target.keys())
-            .filter(|p| current.get(*p) != target.get(*p))
-            .collect();
-        let added = paths.iter().filter(|p| !current.contains_key(**p)).count();
-        let removed = paths.iter().filter(|p| !target.contains_key(**p)).count();
-        let modified = paths.len() - added - removed;
+        let paths = &preview.paths;
         let mut panel = stack().gap_2().p_3().bg(rgb(BG)).rounded_lg().child(bold(
             t!(
                 "history.summary",
-                added = added,
-                modified = modified,
-                removed = removed
+                added = preview.added,
+                modified = paths.len() - preview.added - preview.removed,
+                removed = preview.removed
             ),
             14.,
             INK,
         ));
-        for (i, path) in paths
-            .iter()
-            .copied()
-            .enumerate()
-            .skip(review.offset)
-            .take(PAGE)
-        {
+        for (i, path) in paths.iter().enumerate().skip(review.offset).take(PAGE) {
             let (kind, color) = match (current.get(path), target.get(path)) {
                 (None, _) => (t!("history.add"), TEAL),
                 (_, None) => (t!("history.remove"), 0x993b26),
@@ -637,4 +741,90 @@ fn comparison_shows_what_restore_would_remove_and_add() {
     assert!(changes(dir.path(), &current, &save(&"x".repeat(256 * 1024 + 1))).is_none());
     std::fs::write(dir.path().join(&saved.hash), "title\nother\n").unwrap();
     assert!(changes(dir.path(), &current, &saved).is_none());
+}
+
+#[test]
+fn review_reuses_ordered_changes_and_rechecks_catalog_and_conflicts() {
+    use crate::model::{SkillCopy, Version};
+
+    let blob = |hash: &str| Blob {
+        hash: hash.into(),
+        size: 1,
+        executable: false,
+    };
+    let mut files = Tree::from([
+        ("demo/a".into(), blob("old")),
+        ("demo/b".into(), blob("same")),
+        ("demo/d".into(), blob("old")),
+    ]);
+    let first = SkillCopy {
+        source: Source::Synced,
+        files: files.clone(),
+        modified: Default::default(),
+    };
+    files.remove("demo/a");
+    files.insert("demo/d".into(), blob("new"));
+    for i in 0..9 {
+        files.insert(format!("demo/c{i}"), blob("added"));
+    }
+    let second = SkillCopy {
+        source: Source::Computer("Home".into()),
+        files,
+        modified: [("demo/c0".into(), 9), ("demo/d".into(), 3)].into(),
+    };
+    let event = Arc::new(SkillConflict {
+        id: "one".into(),
+        name: "demo".into(),
+        copies: vec![first, second],
+        selected: None,
+        pending: Some(Catalog::new()),
+    });
+    let backup = Backup {
+        path: "demo/d".into(),
+        blob: blob("old"),
+        when: 1,
+        conflict: true,
+        reason: None,
+        merged: false,
+        skill: Some(event.clone()),
+    };
+    let mut report = Report {
+        history: Arc::new(vec![backup]),
+        ..Default::default()
+    };
+    let mut history = History::default();
+    history.choose(Choice::Open(event), &report);
+    history.choose(Choice::Preview(1), &report);
+    let review = history.review.as_ref().unwrap();
+    assert!(review.current.is_empty());
+    assert!(review.is_current(&report));
+    assert_eq!(review.summaries[1].modified, Some(9));
+    let preview = review.preview.as_ref().unwrap();
+    assert_eq!(
+        (preview.added, preview.removed, preview.paths.len()),
+        (9, 1, 11)
+    );
+    assert_eq!(preview.paths[0], "demo/a");
+    assert_eq!(&preview.paths[8..], ["demo/c7", "demo/c8", "demo/d"]);
+    let paths = preview.paths.as_ptr();
+    history.choose(Choice::Offset(8), &report);
+    let review = history.review.as_ref().unwrap();
+    assert_eq!(review.offset, 8);
+    assert_eq!(review.preview.as_ref().unwrap().paths.as_ptr(), paths);
+    assert!(review.is_current(&report));
+
+    history.choose(Choice::Preview(0), &report);
+    let review = history.review.as_ref().unwrap();
+    assert!(review.preview.as_ref().unwrap().paths.is_empty());
+    assert_eq!(review.offset, 0);
+    let edit = Version::edit(None, "home", Some(blob("edit")), None).unwrap();
+    Arc::make_mut(&mut report.catalog).insert("other/a".into(), edit.clone());
+    assert!(review.is_current(&report));
+    let mut changed = report.clone();
+    Arc::make_mut(&mut changed.catalog).insert("demo/a".into(), edit);
+    assert!(!review.is_current(&changed));
+    assert!(review.is_current(&report));
+    let entry = &mut Arc::make_mut(&mut report.history)[0];
+    Arc::make_mut(entry.skill.as_mut().unwrap()).pending = None;
+    assert!(!review.is_current(&report));
 }
