@@ -247,15 +247,7 @@ impl RulePane {
                     let summary = if manager.loading.is_some() {
                         t!("skills.scanning").into_owned()
                     } else {
-                        let count = manager
-                            .rows
-                            .skills
-                            .iter()
-                            .filter(|s| {
-                                !excluded.is_exception(&s.key)
-                                    && excluded.rule_for(&s.key).is_some()
-                            })
-                            .count();
+                        let count = manager.rows.rule_count;
                         counted!("rules.matches", count)
                     };
                     panel

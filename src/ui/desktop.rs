@@ -16,7 +16,7 @@ use super::{Action, Dashboard, Page, Screen};
 use crate::{
     Session,
     icons::Icons,
-    model::now,
+    model::{Exclusions, now},
     runtime::{Report, Worker},
     tray::{self, Pulse, Status, Tray},
 };
@@ -177,19 +177,40 @@ pub fn launch(init: Result<Session>, login: bool) {
     });
 }
 
+fn update_inventory(
+    previous: &Report,
+    report: &Report,
+    excluded: &mut Exclusions,
+    managing: bool,
+) -> bool {
+    let applied = report.rule_matches.as_ref().filter(|rules| {
+        rules.rules() == excluded.rules() && rules.exclude_invisible == excluded.exclude_invisible
+    });
+    // 管理画面では個別除外したコピーも検査するため、同期側の一致で上書きしない。
+    if !managing {
+        if let Some(applied) = applied {
+            excluded.body_hits = applied.body_hits.clone();
+        }
+        return false;
+    }
+    report.inventory_changed_since(previous)
+        || applied.is_some_and(|new| {
+            previous.rule_matches.as_ref().is_none_or(|old| {
+                !std::sync::Arc::ptr_eq(old, new) && old.body_hits != new.body_hits
+            })
+        })
+}
+
 impl Dashboard {
     fn tick(&mut self, pulse: &mut Pulse, cx: &mut Context<Screen>) {
         if let Some(report) = self.worker.take_report(&self.settings) {
-            let mut refresh = report.inventory_changed_since(&self.report);
-            if let Some(applied) = &report.rule_matches
-                && applied.rules() == self.settings.excluded_skills.rules()
-                && applied.exclude_invisible == self.settings.excluded_skills.exclude_invisible
-                && applied.body_hits != self.settings.excluded_skills.body_hits
+            if update_inventory(
+                &self.report,
+                &report,
+                &mut self.settings.excluded_skills,
+                self.manager.is_some(),
+            ) && let Some(manager) = &mut self.manager
             {
-                self.settings.excluded_skills.body_hits = applied.body_hits.clone();
-                refresh = true;
-            }
-            if refresh && let Some(manager) = &mut self.manager {
                 manager.request_refresh();
             }
             self.report = report;
@@ -260,4 +281,33 @@ fn open_window(screen: &Entity<Screen>, cx: &mut App) {
         Err(error) => eprintln!("{}  {error}", t!("error.window")),
     })
     .detach();
+}
+
+#[test]
+fn management_only_body_hits_do_not_trigger_repeated_scans() {
+    use crate::model::exclusions::{RuleMatch, Target};
+    use std::sync::Arc;
+
+    let mut rules = Exclusions::from(vec!["review".into()]);
+    rules.save_rule(None, Target::Body, "keyword").unwrap();
+    let report = Report {
+        checked: 1,
+        rule_matches: Some(Arc::new(rules.clone())),
+        ..Default::default()
+    };
+    let initial = Report::default();
+    assert!(update_inventory(&initial, &report, &mut rules, true));
+    rules.body_hits = Arc::new([("review".into(), RuleMatch::Keyword(0))].into());
+    for _ in 0..3 {
+        assert!(!update_inventory(&report, &report, &mut rules, true));
+        assert_eq!(rules.rule_for("review"), Some(RuleMatch::Keyword(0)));
+    }
+    let mut changed = report.clone();
+    let applied = Arc::make_mut(changed.rule_matches.as_mut().unwrap());
+    applied.body_hits = Arc::new([("other".into(), RuleMatch::Keyword(0))].into());
+    assert!(update_inventory(&report, &changed, &mut rules, true));
+    assert_eq!(rules.rule_for("review"), Some(RuleMatch::Keyword(0)));
+    assert!(!update_inventory(&changed, &changed, &mut rules, true));
+    update_inventory(&changed, &changed, &mut rules, false);
+    assert_eq!(rules.rule_for("other"), Some(RuleMatch::Keyword(0)));
 }
