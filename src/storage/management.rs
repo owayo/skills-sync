@@ -1,5 +1,7 @@
 use super::{has_marker, ignored, linked, skill_directories};
 use crate::i18n::msg;
+#[cfg(any(test, target_os = "macos", windows))]
+use crate::model::{Exclusions, exclusions::RuleMatch};
 use crate::model::{random_key, skill_key};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -63,7 +65,11 @@ pub struct Skill {
 
 // ファイル一覧を二重に持たず、コピーごとにメタデータのハッシュを保持する。
 // ディレクトリの更新時刻は項目の増減の検出だけに使い、最終編集時刻には含めない。
-fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
+fn inspect(
+    root: &Path,
+    path: PathBuf,
+    mut visit: impl FnMut(&Path, &Path, SystemTime, u64),
+) -> Result<Location> {
     let mut stamp = blake3::Hasher::new();
     let mut modified = None;
     let mut files = 0;
@@ -100,6 +106,7 @@ fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
                 dirs.push(entry.path());
             } else if meta.is_file() {
                 modified = Some(time.max(modified.unwrap_or(time)));
+                visit(&path, &entry.path(), time, meta.len());
                 files += 1;
             }
         }
@@ -114,6 +121,15 @@ fn inspect(root: &Path, path: PathBuf) -> Result<Location> {
 }
 
 pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<Vec<Skill>> {
+    inventory_with(roots, only, |_, _, _, _, _| {})
+}
+
+// 削除直前の検証は従来どおり全コピーを調べ、本文の判定は一覧の作成時だけ行う。
+fn inventory_with(
+    roots: &[PathBuf],
+    only: Option<&BTreeSet<String>>,
+    mut visit: impl FnMut(&str, &Path, &Path, SystemTime, u64),
+) -> Result<Vec<Skill>> {
     let mut seen = BTreeSet::new();
     let mut skills = BTreeMap::new();
     for root in roots {
@@ -130,7 +146,10 @@ pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<V
             if only.is_some_and(|wanted| !wanted.contains(&key)) {
                 continue;
             }
-            let location = inspect(root, path).with_context(|| msg("error.inspect").with(&name))?;
+            let location = inspect(root, path, |dir, file, time, len| {
+                visit(&key, dir, file, time, len)
+            })
+            .with_context(|| msg("error.inspect").with(&name))?;
             let skill = skills.entry(key.clone()).or_insert_with(|| Skill {
                 name,
                 key,
@@ -140,6 +159,130 @@ pub fn inventory(roots: &[PathBuf], only: Option<&BTreeSet<String>>) -> Result<V
         }
     }
     Ok(skills.into_values().collect())
+}
+
+// 一覧では手動除外と例外のコピーも検査する。同期用キャッシュとは共有しない。
+#[cfg(any(test, target_os = "macos", windows))]
+#[derive(Default)]
+pub struct InventoryCache {
+    rules: Exclusions,
+    files: BTreeMap<PathBuf, (SystemTime, u64, Option<RuleMatch>)>,
+    #[cfg(test)]
+    opened: usize,
+}
+
+#[cfg(any(test, target_os = "macos", windows))]
+impl InventoryCache {
+    pub fn scan(
+        &mut self,
+        roots: &[PathBuf],
+        rules: &mut Exclusions,
+    ) -> Result<(Vec<Skill>, Option<anyhow::Error>)> {
+        rules.body_hits = Default::default();
+        if !rules.has_body_rules() {
+            *self = Self::default();
+            return Ok((inventory(roots, None)?, None));
+        }
+        if self.rules.rules() != rules.rules()
+            || self.rules.exclude_invisible != rules.exclude_invisible
+        {
+            self.files.clear();
+        }
+        let mut next = BTreeMap::new();
+        let mut hits = BTreeMap::new();
+        let mut error = None;
+        let skills = inventory_with(roots, None, |key, dir, path, time, len| {
+            if error.is_some()
+                || hits.get(key) == Some(&RuleMatch::Invisible)
+                || rules.name_match(key).is_some()
+                || (!rules.exclude_invisible && path != dir.join("SKILL.md"))
+            {
+                return;
+            }
+            let hit = match self.files.remove(path) {
+                Some((old, size, hit)) if time == old && len == size => hit,
+                _ => {
+                    let read = || -> Result<_> {
+                        ensure!(len <= super::MAX_SIZE, msg("error.file_limit"));
+                        let relative: String = path
+                            .strip_prefix(dir.parent().unwrap())?
+                            .iter()
+                            .map(|part| part.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                            .nfc()
+                            .collect();
+                        rules.file_match(&relative, fs::File::open(path)?)
+                    };
+                    #[cfg(test)]
+                    {
+                        self.opened += 1;
+                    }
+                    match read().with_context(|| msg("error.check_root").with(path.display())) {
+                        Ok(hit) => hit,
+                        Err(e) => {
+                            error = Some(e);
+                            return;
+                        }
+                    }
+                }
+            };
+            next.insert(path.to_owned(), (time, len, hit));
+            if let Some(hit) = hit {
+                hits.insert(key.to_owned(), hit);
+            }
+        })?;
+        if error.is_none() {
+            self.rules = rules.clone();
+            self.files = next;
+            rules.body_hits = hits.into();
+        } else {
+            self.files.clear();
+        }
+        Ok((skills, error))
+    }
+}
+
+#[test]
+fn management_refresh_reuses_only_unchanged_files() -> Result<()> {
+    use crate::model::exclusions::Target;
+    let tmp = tempfile::tempdir()?;
+    let roots = [
+        tmp.path().join("one"),
+        tmp.path().join("two"),
+        tmp.path().join("one").join("."),
+    ];
+    for root in &roots[..2] {
+        for i in 0..100 {
+            let dir = root.join(format!("item{i}"));
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("SKILL.md"), "sample")?;
+            fs::write(dir.join("help"), "data")?;
+        }
+    }
+    let mut rules = Exclusions::from(vec!["item0".into()]);
+    rules.save_rule(None, Target::Body, "sample")?;
+    let mut cache = InventoryCache::default();
+    let (before, err) = cache.scan(&roots, &mut rules)?;
+    assert!(err.is_none());
+    assert_eq!(before.len(), 100);
+    assert_eq!(before[0].locations.len(), 2);
+    assert_eq!(rules.rule_for("item0"), Some(RuleMatch::Keyword(0)));
+    assert_eq!(cache.opened, 400);
+    assert_eq!(cache.scan(&roots, &mut rules)?.0, before);
+    assert_eq!(cache.opened, 400);
+    fs::write(roots[1].join("item0/help"), "data\u{200b}")?;
+    let (after, err) = cache.scan(&roots, &mut rules)?;
+    assert!(err.is_none());
+    assert_eq!(cache.opened, 401);
+    assert_eq!(rules.rule_for("item0"), Some(RuleMatch::Invisible));
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1..], after[1..]);
+    rules.exclude_invisible = false;
+    cache.scan(&roots, &mut rules)?;
+    assert_eq!(cache.opened, 601);
+    assert_eq!(rules.rule_for("item0"), Some(RuleMatch::Keyword(0)));
+    Ok(())
 }
 
 pub struct Removal {

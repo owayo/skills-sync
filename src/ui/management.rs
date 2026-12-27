@@ -1,12 +1,14 @@
 use super::{search::Search, *};
+#[cfg(test)]
+use crate::storage::{BodyCache, management::inventory};
 use crate::{
     model::{
         Exclusions,
         exclusions::{RuleMatch, Target},
         skill_key,
     },
-    storage::management::{Removal, Skill, inventory},
-    storage::{BodyCache, discover_skills},
+    storage::discover_skills,
+    storage::management::{InventoryCache, Removal, Skill},
 };
 use chrono::{DateTime, Local, Months, NaiveDate};
 use gpui::{Entity, ListAlignment, ListState, Subscription, Task, list};
@@ -228,6 +230,7 @@ fn apply_hits(settings: &mut Settings, roots: &[std::path::PathBuf], scanned: Ex
 
 pub(super) struct Manager {
     rows: Rows,
+    cache: InventoryCache,
     list: ListState,
     input: Entity<Search>,
     rule_pane: Option<RulePane>,
@@ -260,6 +263,7 @@ impl Manager {
             rule_pane: None,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
             rows: Rows::default(),
+            cache: InventoryCache::default(),
             loading: None,
             refresh_pending: false,
             removing: None,
@@ -283,9 +287,10 @@ impl Manager {
         self.refresh_pending = false;
         let roots = settings.folders.clone();
         let mut excluded = settings.excluded_skills.clone();
+        let mut cache = std::mem::take(&mut self.cache);
         let scan = cx.background_spawn(async move {
-            let (skills, mut error) = match inventory(&roots, None) {
-                Ok(skills) => (skills, None),
+            let (skills, error) = match cache.scan(&roots, &mut excluded) {
+                Ok((skills, error)) => (skills, error.map(|e| format!("{e:#}"))),
                 Err(error) => {
                     // 読み取れない保存先があっても同期ルールは編集できるようにする。
                     let mut skills = Vec::new();
@@ -298,13 +303,10 @@ impl Manager {
                     (skills, Some(format!("{error:#}")))
                 }
             };
-            if let Err(e) = BodyCache::default().resolve_rules(&roots, &mut excluded, None) {
-                error = Some(format!("{e:#}"));
-            }
-            (skills, error, roots, excluded)
+            (skills, error, roots, excluded, cache)
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let (mut skills, error, roots, excluded) = scan.await;
+            let (mut skills, error, roots, excluded, cache) = scan.await;
             let _ = this.update(cx, |view, cx| {
                 if let Ok(app) = &mut view.0
                     && let Some(manager) = &mut app.manager
@@ -319,6 +321,8 @@ impl Manager {
                     let mut selected = BTreeSet::new();
                     if error.is_some() {
                         app.failure = error;
+                    } else {
+                        manager.cache = cache;
                     }
                     include_known(
                         &mut skills,
@@ -558,6 +562,7 @@ impl Dashboard {
                 return Ok(());
             }
             Edit::Refresh => {
+                manager.cache = InventoryCache::default();
                 manager.refresh(&self.settings, cx);
                 return Ok(());
             }
