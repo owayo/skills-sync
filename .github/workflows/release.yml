@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: ${{ !inputs.dry_run }}
 
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           minimum_release_age: 14d
           cache: false
@@ -182,7 +182,7 @@ jobs:
           if (-not (Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue)) {
             Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\scripts\mise-windows"
           }
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           minimum_release_age: 14d
           cache: false
@@ -259,7 +259,7 @@ jobs:
 
       - name: Publish installers and archives
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
           name: ${{ needs.prepare-release.outputs.tag }}
@@ -322,7 +322,7 @@ jobs:
         with:
           ref: ${{ needs.prepare-release.outputs.commit }}
           persist-credentials: false
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           minimum_release_age: 14d
           cache: false
