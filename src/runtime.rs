@@ -440,19 +440,35 @@ fn publish(
 #[derive(Default)]
 struct Changes {
     keys: BTreeSet<String>,
+    // Windows は改名前後を別々に通知する。ワーカーが途中でキューを
+    // 取り出しても、走査時に同じルートの両端が揃ったか判断できるようにする。
+    renames: Vec<(usize, notify::event::RenameMode)>,
     all: bool,
 }
 
 impl Changes {
+    const LIMIT: usize = 256;
+
     fn merge(&mut self, other: Self) {
         if self.all {
             return;
         }
         self.keys.extend(other.keys);
-        if other.all || self.keys.len() > 256 {
+        self.renames.extend(other.renames);
+        if other.all || self.keys.len() > Self::LIMIT || self.renames.len() > Self::LIMIT {
             self.keys.clear();
+            self.renames.clear();
             self.all = true;
         }
+    }
+
+    fn needs_full_scan(&self) -> bool {
+        use notify::event::RenameMode::{From, To};
+        self.all
+            || self
+                .renames
+                .chunks(2)
+                .any(|pair| !matches!(pair, [(from, From), (to, To)] if from == to))
     }
 
     fn event(
@@ -472,14 +488,24 @@ impl Changes {
         if event.kind.is_access() {
             return changes;
         }
-        // 移動元・移動先の片方しか分からない改名は全件確認で回収する。
-        if event.paths.is_empty()
-            || (matches!(
-                event.kind,
-                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-            ) && event.paths.len() < 2)
-        {
+        if event.paths.is_empty() {
             return full();
+        }
+        if let notify::EventKind::Modify(notify::event::ModifyKind::Name(mode)) = event.kind
+            && let [path] = event.paths.as_slice()
+        {
+            use notify::event::RenameMode::{From, To};
+            if !cfg!(windows) || !matches!(mode, From | To) {
+                return full();
+            }
+            let Some(root) = roots
+                .iter()
+                .position(|root| path.starts_with(root) && path != root)
+            else {
+                return full();
+            };
+            // 無視対象の一時ファイルから SKILL.md への移動も対として数える。
+            changes.renames.push((root, mode));
         }
         for path in event.paths {
             if !watched_path(roots, &path, excluded) {
@@ -494,7 +520,7 @@ impl Changes {
                 return full();
             };
             changes.keys.insert(crate::model::skill_key(name));
-            if changes.keys.len() > 256 {
+            if changes.keys.len() > Self::LIMIT {
                 return full();
             }
         }
@@ -502,7 +528,7 @@ impl Changes {
     }
 
     fn pending(&self) -> bool {
-        self.all || !self.keys.is_empty()
+        !self.keys.is_empty() || self.needs_full_scan()
     }
 }
 
@@ -709,8 +735,13 @@ fn sync_loop(
         }
         if changed.pending() {
             changes.merge(changed);
-            last_change = clock();
-            first_change.get_or_insert(last_change);
+            if changes.pending() {
+                last_change = clock();
+                first_change.get_or_insert(last_change);
+            } else {
+                // 分割されていた改名の両端とも監視対象外だった。
+                first_change = None;
+            }
         }
         if let Some(net) = &mut network {
             let old = report.network_error.clone();
@@ -761,7 +792,7 @@ fn sync_loop(
         first_change = None;
         let changes = std::mem::take(&mut changes);
         let limited = scanned
-            && !changes.all
+            && !changes.needs_full_scan()
             && !changes.keys.is_empty()
             && clock() < due
             && clock() < full
@@ -1020,6 +1051,49 @@ mod tests {
             let event = Event::new(EventKind::Any).add_path(path);
             assert!(Changes::event(&roots, &rules, Ok(event)).all);
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn split_renames_across_polls_preserve_both_ends_and_ignore_unwatched_pairs() {
+        use notify::{
+            Event, EventKind,
+            event::{
+                ModifyKind,
+                RenameMode::{From, To},
+            },
+        };
+        let roots = [PathBuf::from("one"), PathBuf::from("two")];
+        let change = |root: usize, path: &str, mode| {
+            let event = Event::new(EventKind::Modify(ModifyKind::Name(mode)))
+                .add_path(roots[root].join(path));
+            Changes::event(&roots, &Exclusions::default(), Ok(event))
+        };
+        let mut batch = change(0, "first/a", From);
+        assert!(batch.needs_full_scan());
+        let mut next = change(0, "second/b", To);
+        next.merge(change(0, "draft/write.tmp", From));
+        next.merge(change(0, "draft/SKILL.md", To));
+        batch.merge(next);
+        assert!(!batch.needs_full_scan());
+        assert_eq!(
+            batch.keys,
+            BTreeSet::from(["first".into(), "second".into(), "draft".into()])
+        );
+
+        let mut ignored = change(0, ".git/index.lock", From);
+        assert!(ignored.pending());
+        ignored.merge(change(0, ".git/index", To));
+        assert!(!ignored.pending());
+        for (a, b, root) in [(From, To, 1), (To, From, 0), (From, From, 0)] {
+            let mut unknown = change(0, "a", a);
+            unknown.merge(change(root, "b", b));
+            assert!(unknown.needs_full_scan());
+        }
+        for _ in 0..=Changes::LIMIT {
+            batch.merge(change(0, "a", From));
+        }
+        assert!(batch.all && batch.renames.is_empty());
     }
 
     #[test]
