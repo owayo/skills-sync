@@ -1499,6 +1499,43 @@ fn three_nodes_relay_offline_edits_and_do_not_resurrect_deletions() {
 }
 
 #[test]
+fn unchanged_scan_reuses_each_line_ending_pair_for_the_same_local_text() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "sample");
+    let files = [
+        ("review/a.txt", "one\r\ntwo\n"),
+        ("review/b.txt", "one\ntwo\r\n"),
+    ];
+    for (path, original) in files {
+        pc.write(0, path, original);
+    }
+    pc.scan();
+    for (path, _) in files {
+        pc.write(0, path, "one\ntwo\n");
+    }
+    assert_eq!(pc.scan(), 0);
+    model::text::DIGEST_READS.set(0);
+    for _ in 0..2 {
+        assert_eq!(pc.engine.reconcile(&[], None, None).unwrap(), 0);
+    }
+    assert_eq!(model::text::DIGEST_READS.get(), 0);
+    assert!(pc.engine.ledger.history.is_empty());
+    for (path, original) in files {
+        assert_eq!(
+            fs::read_to_string(pc.roots[0].join(path)).unwrap(),
+            "one\ntwo\n"
+        );
+        assert_eq!(
+            fs::read_to_string(pc.roots[1].join(path)).unwrap(),
+            original
+        );
+    }
+    pc.write(0, "review/b.txt", "one\ntwo");
+    assert_eq!(pc.engine.reconcile(&[], None, None).unwrap(), 1);
+    pc.check("review/b.txt", b"one\ntwo");
+}
+
+#[test]
 fn unchanged_scan_shares_catalog_and_history() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "content");

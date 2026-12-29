@@ -627,7 +627,7 @@ pub struct Scanner {
     pub excluded: Exclusions,
     pub bodies: BodyCache,
     cache: BTreeMap<PathBuf, (SystemTime, Blob)>,
-    line_endings: BTreeMap<Blob, Blob>,
+    line_endings: BTreeSet<(Blob, Blob)>,
     skipped_by_root: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
@@ -683,13 +683,15 @@ impl Scanner {
         let (Some(a), Some(b)) = (local, target) else {
             return false;
         };
-        if self.line_endings.get(a) == Some(b) {
+        // 同じ LF 版でもパスごとに異なる改行の版と対応することがある。
+        let pair = (a.clone(), b.clone());
+        if self.line_endings.contains(&pair) {
             return true;
         }
         if !crate::model::text::equivalent(objects, local, target) {
             return false;
         }
-        self.line_endings.insert(a.clone(), b.clone());
+        self.line_endings.insert(pair);
         true
     }
 
