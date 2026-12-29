@@ -1,11 +1,6 @@
 name: Update Homebrew
 
 on:
-  workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
   # Restore the tap from the latest stable release without publishing a new version.
   workflow_dispatch:
 
@@ -27,39 +22,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: ./.github/actions/homebrew
         with:
-          minimum_release_age: 14d
-          cache: false
-          install_args: python
-      - name: Check out the tap
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: owayo/homebrew-skills-sync
-          path: tap
-          ref: main
-          ssh-key: ${{ secrets.HOMEBREW_DEPLOY_KEY }}
-      - name: Verify the published Apple silicon archive and update the cask
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          version=$(python3 packaging/homebrew/update.py tap/Casks/skills-sync.rb "$RELEASE_TAG")
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Push the cask to the tap
-        working-directory: tap
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- Casks/skills-sync.rb; then
-            echo "Skills Sync $VERSION is already up to date"
-            git push --dry-run origin HEAD:refs/heads/main
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff --check
-          git commit -m "chore(cask): update Skills Sync to $VERSION" \
-            -m "Install the Apple silicon archive from https://github.com/owayo/skills-sync/releases/tag/v$VERSION. Pin the SHA-256 verified against the checksums published with this release." \
-            -- Casks/skills-sync.rb
-          git push origin HEAD:refs/heads/main
+          deploy-key: ${{ secrets.HOMEBREW_DEPLOY_KEY }}

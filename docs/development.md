@@ -76,7 +76,7 @@ CI reads the version from `Cargo.toml` on Linux. Once the version is available, 
 
 ## Homebrew cask
 
-After verifying a published release, [Release](../.github/workflows/release.yml) calls [Update Homebrew](../.github/workflows/homebrew.yml) independently of the Microsoft Store job. It checks the Apple silicon archive against the published SHA-256 before updating the [cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb). Dry runs leave the tap unchanged.
+After verifying a published release, [Release](../.github/workflows/release.yml) runs the [cask update](../.github/actions/homebrew/action.yml) independently of the Microsoft Store job. The [manual workflow](../.github/workflows/homebrew.yml) uses the same action. It checks the Apple silicon archive against the published SHA-256 before updating the [cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb). Dry runs leave the tap unchanged.
 
 Run `make test-homebrew` to test the update logic offline. Both `make ci` and the release checks run these tests. To sync the latest stable release again, run `gh workflow run homebrew.yml --ref main`. A matching cask needs no commit. The job rejects downgrades and checksum changes for the same version.
 
