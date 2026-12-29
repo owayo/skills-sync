@@ -1553,6 +1553,54 @@ fn edit_compares_each_verified_text_once_per_reconciliation() {
 }
 
 #[test]
+fn shared_download_is_installed_once_after_filtering_in_both_transfer_modes() {
+    use model::exclusions::Target;
+    for split in [false, true] {
+        let (mut sender, mut receiver) = (Pc::new(), Pc::new());
+        sender.write(0, MARKER, "shared");
+        sender.write(0, "review/also.txt", "shared");
+        sender.write(0, "private/SKILL.md", "draft");
+        sender.write(0, "private/hidden.txt", "hidden");
+        sender.write(0, "example/SKILL.md", "public");
+        sender.write(0, "example/file.txt", "draft");
+        sender.scan();
+        receiver
+            .engine
+            .scanner
+            .excluded
+            .save_rule(None, Target::Body, "draft")
+            .unwrap();
+        receiver.scan();
+        let mut snapshot = sender.snapshot();
+        if !split {
+            snapshot.hello.marker_first = None;
+        }
+        let (left, right) = pair_snapshots(
+            &sender,
+            &receiver,
+            &snapshot,
+            Arc::new(receiver.snapshot()),
+            true,
+        );
+        left.unwrap();
+        let catalog = right.unwrap().remote.unwrap();
+        assert_eq!(catalog.len(), 4);
+        assert!(!catalog.contains_key("private/SKILL.md"));
+        assert!(
+            !receiver
+                .engine
+                .objects
+                .join(blake3::hash(b"hidden").to_hex().as_str())
+                .exists()
+        );
+        receiver.engine.reconcile([&catalog], None, None).unwrap();
+        receiver.check(MARKER, b"shared");
+        receiver.check("review/also.txt", b"shared");
+        receiver.check("example/file.txt", b"draft");
+    }
+}
+
+#[test]
 fn unchanged_scan_shares_catalog_and_history() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "content");
