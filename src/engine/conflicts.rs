@@ -67,7 +67,7 @@ impl Engine {
     ) -> Option<ReviewReason> {
         let before = self.ledger.catalog.get(path)?;
         let (old, new) = (before.value.as_ref()?, after.value.as_ref()?);
-        let mut matches = |other: &Blob| digests.equivalent(&self.objects, Some(new), Some(other));
+        let mut matches = digests.equivalent_to(&self.objects, new);
         if matches(old) {
             return None;
         }
@@ -466,4 +466,13 @@ fn overwrite_checks_the_new_text_only_once_across_history() {
     );
     // 履歴 8 件と現行版、新版を 1 回ずつ。
     assert_eq!(text::DIGEST_READS.get(), 10);
+
+    // 新版がバイナリのときも、履歴の件数だけ開き直さない。
+    let binary = Version::edit(None, "local", Some(store("version \0\n")), None).unwrap();
+    text::DIGEST_READS.set(0);
+    assert_eq!(
+        engine.overwrite_risk(path, &binary, &mut text::Digests::default()),
+        None
+    );
+    assert_eq!(text::DIGEST_READS.get(), 1);
 }

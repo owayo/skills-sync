@@ -74,15 +74,35 @@ fn text_digest(objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
 pub struct Digests(std::collections::BTreeMap<Blob, blake3::Hash>);
 
 impl Digests {
+    fn digest(&mut self, objects: &Path, blob: &Blob) -> Option<blake3::Hash> {
+        if let Some(hash) = self.0.get(blob) {
+            return Some(*hash);
+        }
+        let hash = text_digest(objects, blob)?;
+        self.0.insert(blob.clone(), hash);
+        Some(hash)
+    }
+
     pub fn equivalent(&mut self, objects: &Path, a: Option<&Blob>, b: Option<&Blob>) -> bool {
-        equivalent_with(a, b, |blob| {
-            if let Some(hash) = self.0.get(blob) {
-                return Some(*hash);
-            }
-            let hash = text_digest(objects, blob)?;
-            self.0.insert(blob.clone(), hash);
-            Some(hash)
-        })
+        equivalent_with(a, b, |blob| self.digest(objects, blob))
+    }
+
+    pub fn equivalent_to<'a>(
+        &'a mut self,
+        objects: &'a Path,
+        target: &'a Blob,
+    ) -> impl FnMut(&Blob) -> bool + 'a {
+        // テキストとして読めない新版も、この履歴検索の間だけ判定を再利用する。
+        let mut checked = None;
+        move |other| {
+            equivalent_with(Some(target), Some(other), |blob| {
+                if blob == target {
+                    *checked.get_or_insert_with(|| self.digest(objects, target))
+                } else {
+                    self.digest(objects, blob)
+                }
+            })
+        }
     }
 }
 

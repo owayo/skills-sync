@@ -472,10 +472,9 @@ impl Changes {
     fn needs_full_scan(&self) -> bool {
         use notify::event::RenameMode::{From, To};
         self.all
-            || self
-                .renames
-                .chunks(2)
-                .any(|pair| !matches!(pair, [(from, From), (to, To)] if from == to))
+            || self.renames.chunks(2).any(
+                |pair| !matches!(pair, [(from, From), (to, To)] if cfg!(windows) && from == to),
+            )
     }
 
     fn event(
@@ -501,16 +500,13 @@ impl Changes {
         if let notify::EventKind::Modify(notify::event::ModifyKind::Name(mode)) = event.kind
             && let [path] = event.paths.as_slice()
         {
-            use notify::event::RenameMode::{From, To};
-            if !cfg!(windows) || !matches!(mode, From | To) {
-                return full();
-            }
             let Some(root) = roots
                 .iter()
                 .position(|root| path.starts_with(root) && path != root)
             else {
                 return full();
             };
+            // 対を識別できないときも、全件走査で再検査するパスは残す。
             // 無視対象の一時ファイルから SKILL.md への移動も対として数える。
             changes.renames.push((root, mode));
         }
@@ -1061,6 +1057,13 @@ mod tests {
             changes.merge(Changes::event(&roots, &rules, Ok(event)));
         }
         assert!(changes.all && changes.keys.is_empty());
+        let path = roots[0].join("item/SKILL.md");
+        let single =
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any))).add_path(path.clone());
+        let changes = Changes::event(&roots, &rules, Ok(single));
+        assert!(changes.needs_full_scan());
+        assert!(!changes.all);
+        assert_eq!(changes.paths, BTreeSet::from([path]));
         for path in [roots[0].clone(), PathBuf::from("unknown")] {
             let event = Event::new(EventKind::Any).add_path(path);
             assert!(Changes::event(&roots, &rules, Ok(event)).all);
