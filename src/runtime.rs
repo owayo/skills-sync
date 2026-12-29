@@ -440,6 +440,7 @@ fn publish(
 #[derive(Default)]
 struct Changes {
     keys: BTreeSet<String>,
+    paths: BTreeSet<PathBuf>,
     // Windows は改名前後を別々に通知する。ワーカーが途中でキューを
     // 取り出しても、走査時に同じルートの両端が揃ったか判断できるようにする。
     renames: Vec<(usize, notify::event::RenameMode)>,
@@ -454,9 +455,15 @@ impl Changes {
             return;
         }
         self.keys.extend(other.keys);
+        self.paths.extend(other.paths);
         self.renames.extend(other.renames);
-        if other.all || self.keys.len() > Self::LIMIT || self.renames.len() > Self::LIMIT {
+        if other.all
+            || self.paths.len() > Self::LIMIT
+            || self.keys.len() > Self::LIMIT
+            || self.renames.len() > Self::LIMIT
+        {
             self.keys.clear();
+            self.paths.clear();
             self.renames.clear();
             self.all = true;
         }
@@ -520,7 +527,8 @@ impl Changes {
                 return full();
             };
             changes.keys.insert(crate::model::skill_key(name));
-            if changes.keys.len() > Self::LIMIT {
+            changes.paths.insert(path);
+            if changes.paths.len() > Self::LIMIT {
                 return full();
             }
         }
@@ -800,9 +808,15 @@ fn sync_loop(
             && approval.is_none()
             && restores.is_empty()
             && report.pending_delete.is_none();
-        if clock() >= full {
+        // 更新時刻とサイズを保つコピーもある。定期走査と重なった場合にも
+        // 通知されたパスだけは本文検査とファイル取り込みをやり直す。
+        if changes.all || clock() >= full {
             engine.scanner.invalidate();
             full = clock() + Duration::from_secs(300);
+        } else {
+            for path in &changes.paths {
+                engine.scanner.invalidate_path(path);
+            }
         }
         // 通常の一括削除と復元に伴う削除の承認を混ぜない。
         let restore =
@@ -1094,6 +1108,80 @@ mod tests {
             batch.merge(change(0, "a", From));
         }
         assert!(batch.all && batch.renames.is_empty());
+    }
+
+    #[test]
+    fn notified_same_stamp_edits_refresh_only_the_edited_file() {
+        use crate::storage::{BODY_CHECKS, CAPTURE_MISSES};
+        use notify::{Event, EventKind, event::ModifyKind};
+
+        for at in [1000, 29900] {
+            let (_temp, mut engine, _) = two_files();
+            let (layout, settings) = local_config(&engine);
+            let roots = engine.roots.clone();
+            let file = roots[0].join("a/SKILL.md");
+            fs::write(roots[0].join("a/help"), "unchanged").unwrap();
+            engine.reconcile(&[], None, None).unwrap();
+            let start = Instant::now();
+            let elapsed = std::cell::Cell::new(0);
+            let mut times =
+                [0, at, at + 950, at + 2000, at + 2950, at + 4000, at + 4950].into_iter();
+            let mut history = None;
+            let mut reports = 0;
+            sync_loop(
+                &layout,
+                &settings,
+                engine,
+                None,
+                |_| {
+                    let Some(time) = times.next() else {
+                        return (
+                            Err(mpsc::RecvTimeoutError::Disconnected),
+                            Changes::default(),
+                        );
+                    };
+                    elapsed.set(time);
+                    let mut changes = Changes::default();
+                    if [at, at + 2000, at + 4000].contains(&time) {
+                        let old = file.metadata().unwrap().modified().unwrap();
+                        let value = if time == at + 4000 { "\u{200b}" } else { "now" };
+                        fs::write(&file, value).unwrap();
+                        fs::File::options()
+                            .write(true)
+                            .open(&file)
+                            .unwrap()
+                            .set_modified(old)
+                            .unwrap();
+                        let event =
+                            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(file.clone());
+                        changes = Changes::event(&roots, &settings.excluded_skills, Ok(event));
+                        BODY_CHECKS.set(0);
+                        CAPTURE_MISSES.set(0);
+                    }
+                    (Err(mpsc::RecvTimeoutError::Timeout), changes)
+                },
+                || start + Duration::from_millis(elapsed.get()),
+                |report| {
+                    reports += 1;
+                    assert!(report.error.is_none(), "{:?}", report.error);
+                    if elapsed.get() == 0 {
+                        return;
+                    }
+                    assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"now");
+                    assert_eq!(report.changed, 1);
+                    if elapsed.get() == at + 4950 {
+                        assert!(report.rule_matches.as_ref().unwrap().contains_key("a"));
+                    } else if let Some(count) = history {
+                        assert_eq!(report.history.len(), count);
+                    } else {
+                        history = Some(report.history.len());
+                        assert_eq!(BODY_CHECKS.get(), 1);
+                        assert_eq!(CAPTURE_MISSES.get(), 1);
+                    }
+                },
+            );
+            assert_eq!(reports, 4);
+        }
     }
 
     #[test]

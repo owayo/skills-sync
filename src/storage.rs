@@ -651,6 +651,11 @@ impl Scanner {
         self.bodies.0.clear();
     }
 
+    pub fn invalidate_path(&mut self, path: &Path) {
+        self.cache.remove(path);
+        self.bodies.0.remove(path);
+    }
+
     pub fn invalidate_skills(&mut self, roots: &[PathBuf], keys: &BTreeSet<String>) {
         // 表記やコピーの有無が変わった場合も、選択したスキルの古い判定を残さない。
         let keep = |path: &Path| {
@@ -815,8 +820,7 @@ impl Scanner {
                     .capture(&path, &meta, objects, previous, checked_hash)
                     .inspect_err(|_| {
                         // 同じ日時・サイズでも検査後の差し替えがあり得る。
-                        self.bodies.0.remove(&path);
-                        self.cache.remove(&path);
+                        self.invalidate_path(&path);
                     })?;
                 if let Ok(time) = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
                     scan.modified.insert(relative.clone(), time.as_secs());
