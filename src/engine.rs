@@ -598,6 +598,7 @@ impl Engine {
         let mut next = self.ledger.clone();
         let held: BTreeSet<_> = self.ledger.pending().map(|s| s.name.as_str()).collect();
         let mut scans = Vec::new();
+        let mut digests = text::Digests::default();
         self.skipped = 0;
         for root in &self.roots {
             let observed = self.ledger.observed.get(root);
@@ -655,7 +656,10 @@ impl Engine {
                 }
                 let parent = self.ledger.catalog.get(name);
                 let synced = parent.and_then(|p| p.value.as_ref());
-                if self.scanner.matches_target(&self.objects, current, synced) {
+                if self
+                    .scanner
+                    .matches_target(&self.objects, &mut digests, current, synced)
+                {
                     continue;
                 }
                 // 除外中に追加した同期先では、ほかのスキルだけに観測がある。
@@ -687,12 +691,19 @@ impl Engine {
                         let mut import =
                             Version::edit(None, &writer, Some(blob.clone()), Some(name))?;
                         import.modified = scan.modified.get(name).copied();
-                        next.merge(name, import, &self.objects, &self.scanner.excluded)?;
+                        next.merge(
+                            name,
+                            import,
+                            &self.objects,
+                            &self.scanner.excluded,
+                            &mut digests,
+                        )?;
                     }
                     continue;
                 }
-                let based_on_synced =
-                    text::equivalent(&self.objects, before, synced).then_some(name.as_str());
+                let based_on_synced = digests
+                    .equivalent(&self.objects, before, synced)
+                    .then_some(name.as_str());
                 let mut edit = Version::edit(parent, &actor, current.cloned(), based_on_synced)?;
                 if before.is_some() && based_on_synced.is_none() {
                     // 書き込みの中断後は、台帳だけが先の版に進んでいることがある。
@@ -700,7 +711,13 @@ impl Engine {
                     edit.clock.retain(|writer, _| writer == &actor);
                 }
                 edit.modified = scan.modified.get(name).copied();
-                next.merge(name, edit, &self.objects, &self.scanner.excluded)?;
+                next.merge(
+                    name,
+                    edit,
+                    &self.objects,
+                    &self.scanner.excluded,
+                    &mut digests,
+                )?;
             }
             self.skipped += scan.skipped.len();
             if only.is_none() {
@@ -734,12 +751,18 @@ impl Engine {
                 if !self.scanner.excluded.matches(path)
                     && !held.contains(path.split('/').next().unwrap())
                 {
-                    next.merge(path, version.clone(), &self.objects, &self.scanner.excluded)?;
+                    next.merge(
+                        path,
+                        version.clone(),
+                        &self.objects,
+                        &self.scanner.excluded,
+                        &mut digests,
+                    )?;
                 }
             }
         }
         self.refresh_pending(&mut next, &scans, &remote)?;
-        self.group_conflicts(&mut next, &scans, &remote)?;
+        self.group_conflicts(&mut next, &scans, &remote, &mut digests)?;
         if let Some(request) = restore {
             self.restore(&mut next, request)?;
         }
@@ -815,7 +838,10 @@ impl Engine {
                 // 親フォルダの置き換えで削除済みの子ファイルを再度処理しない。
                 let current = observed.get(name);
                 let target = version.value.as_ref();
-                if self.scanner.matches_target(&self.objects, current, target) {
+                if self
+                    .scanner
+                    .matches_target(&self.objects, &mut digests, current, target)
+                {
                     continue;
                 }
                 operation.get_or_insert_with(|| self.scanner.activity.begin());

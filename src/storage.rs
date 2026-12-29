@@ -674,6 +674,7 @@ impl Scanner {
     pub fn matches_target(
         &mut self,
         objects: &Path,
+        digests: &mut crate::model::text::Digests,
         local: Option<&Blob>,
         target: Option<&Blob>,
     ) -> bool {
@@ -688,7 +689,7 @@ impl Scanner {
         if self.line_endings.contains(&pair) {
             return true;
         }
-        if !crate::model::text::equivalent(objects, local, target) {
+        if !digests.equivalent(objects, local, target) {
             return false;
         }
         self.line_endings.insert(pair);

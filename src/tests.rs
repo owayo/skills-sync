@@ -1536,6 +1536,23 @@ fn unchanged_scan_reuses_each_line_ending_pair_for_the_same_local_text() {
 }
 
 #[test]
+fn edit_compares_each_verified_text_once_per_reconciliation() {
+    let mut pc = Pc::new();
+    pc.write(0, MARKER, "sample");
+    let path = "review/file.txt";
+    pc.write(0, path, "a".repeat(1024 * 1024));
+    pc.scan();
+    for (letter, reads) in [("b", 2), ("c", 3)] {
+        let content = letter.repeat(1024 * 1024);
+        pc.write(0, path, &content);
+        model::text::DIGEST_READS.set(0);
+        assert_eq!(pc.scan(), 1);
+        assert_eq!(model::text::DIGEST_READS.get(), reads);
+        pc.check(path, content.as_bytes());
+    }
+}
+
+#[test]
 fn unchanged_scan_shares_catalog_and_history() {
     let mut pc = Pc::new();
     pc.write(0, MARKER, "content");

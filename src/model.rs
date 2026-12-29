@@ -467,6 +467,7 @@ impl Ledger {
         mut incoming: Version,
         objects: &Path,
         excluded: &Exclusions,
+        digests: &mut text::Digests,
     ) -> Result<()> {
         if let Some(old) = self.catalog.get(path) {
             let divergent = old.clock == incoming.clock && old.value != incoming.value;
@@ -502,7 +503,7 @@ impl Ledger {
             }
             let concurrent = divergent || !covers(&incoming.clock, &old.clock);
             let new_value = incoming.value.clone();
-            let same = text::equivalent(objects, old.value.as_ref(), new_value.as_ref());
+            let same = digests.equivalent(objects, old.value.as_ref(), new_value.as_ref());
             let reason = old.review_reason(&incoming, concurrent);
             let merged = if concurrent {
                 let combined = if same || divergent {
