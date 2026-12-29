@@ -627,7 +627,7 @@ pub struct Scanner {
     pub excluded: Exclusions,
     pub bodies: BodyCache,
     cache: BTreeMap<PathBuf, (SystemTime, Blob)>,
-    line_endings: BTreeMap<Blob, Blob>,
+    line_endings: BTreeSet<(Blob, Blob)>,
     skipped_by_root: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
@@ -651,6 +651,11 @@ impl Scanner {
         self.bodies.0.clear();
     }
 
+    pub fn invalidate_path(&mut self, path: &Path) {
+        self.cache.remove(path);
+        self.bodies.0.remove(path);
+    }
+
     pub fn invalidate_skills(&mut self, roots: &[PathBuf], keys: &BTreeSet<String>) {
         // 表記やコピーの有無が変わった場合も、選択したスキルの古い判定を残さない。
         let keep = |path: &Path| {
@@ -669,6 +674,7 @@ impl Scanner {
     pub fn matches_target(
         &mut self,
         objects: &Path,
+        digests: &mut crate::model::text::Digests,
         local: Option<&Blob>,
         target: Option<&Blob>,
     ) -> bool {
@@ -678,13 +684,15 @@ impl Scanner {
         let (Some(a), Some(b)) = (local, target) else {
             return false;
         };
-        if self.line_endings.get(a) == Some(b) {
+        // 同じ LF 版でもパスごとに異なる改行の版と対応することがある。
+        let pair = (a.clone(), b.clone());
+        if self.line_endings.contains(&pair) {
             return true;
         }
-        if !crate::model::text::equivalent(objects, local, target) {
+        if !digests.equivalent(objects, local, target) {
             return false;
         }
-        self.line_endings.insert(a.clone(), b.clone());
+        self.line_endings.insert(pair);
         true
     }
 
@@ -815,8 +823,7 @@ impl Scanner {
                     .capture(&path, &meta, objects, previous, checked_hash)
                     .inspect_err(|_| {
                         // 同じ日時・サイズでも検査後の差し替えがあり得る。
-                        self.bodies.0.remove(&path);
-                        self.cache.remove(&path);
+                        self.invalidate_path(&path);
                     })?;
                 if let Ok(time) = meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
                     scan.modified.insert(relative.clone(), time.as_secs());

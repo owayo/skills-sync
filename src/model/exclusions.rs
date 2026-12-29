@@ -176,6 +176,15 @@ impl Exclusions {
         self.exclude_invisible || self.rules.iter().any(Rule::uses_body)
     }
 
+    // 一致結果はルール番号を指す。名前ルールの削除で番号がずれることもある。
+    #[cfg(any(test, target_os = "macos", windows))]
+    pub(crate) fn body_rules(&self) -> impl Iterator<Item = (usize, &Rule)> {
+        self.rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.uses_body())
+    }
+
     pub fn matches(&self, path: &str) -> bool {
         !self.is_empty() && self.contains_key(&skill_key(path.split('/').next().unwrap()))
     }

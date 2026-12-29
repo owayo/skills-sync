@@ -45,13 +45,13 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 ## Homebrew の Cask を更新する
 
-正式版の公開と添付ファイルの検証が終わると、`store` の設定にかかわらず [Update Homebrew](../.github/workflows/homebrew.yml) が実行されます。`dry_run` では tap に接続しません。
+正式版の公開と添付ファイルの検証が終わると、`store` の設定にかかわらず Release の **Update Homebrew cask** ジョブが動きます。[手動更新](../.github/workflows/homebrew.yml)と同じ[更新処理](../.github/actions/homebrew/action.yml)を使います。`dry_run` では tap に接続しません。
 
 最新の正式版が今回のタグと一致することを確認し、`skills-sync-<version>-aarch64-apple-darwin.tar.gz` の SHA-256 を同じ版の `SHA256SUMS-<version>.txt` と照合します。[Cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb) の版とハッシュを更新すると、[tap の CI](https://github.com/owayo/homebrew-skills-sync/actions/workflows/test.yml) が Apple Silicon 搭載の Mac でインストール、署名、起動、アンインストールを確認します。
 
 更新に失敗した場合は、原因を解消してから `gh workflow run homebrew.yml --ref main` で最新の正式版を再同期します。再リリースは不要です。すでに一致していれば変更しません。古い版への差し戻しや同じ版のハッシュ変更は拒否します。
 
-書き込み用のデプロイキーは `owayo/homebrew-skills-sync` 専用です。秘密鍵は `owayo/skills-sync` の GitHub Actions 環境 `homebrew` に `HOMEBREW_DEPLOY_KEY` として登録し、ブランチ `main` だけに使用を許可します。
+書き込み用のデプロイキーは `owayo/homebrew-skills-sync` 専用です。秘密鍵は `owayo/skills-sync` の GitHub Actions 環境 `homebrew` に `HOMEBREW_DEPLOY_KEY` として登録し、ブランチ `main` だけに使用を許可します。Release と手動更新はそれぞれのジョブでこの環境を指定します。鍵が空の場合は tap の取得前に停止するので、環境名とシークレットの設定を確認してください。
 
 ## Microsoft Store に提出する
 

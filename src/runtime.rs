@@ -440,19 +440,41 @@ fn publish(
 #[derive(Default)]
 struct Changes {
     keys: BTreeSet<String>,
+    paths: BTreeSet<PathBuf>,
+    // Windows は改名前後を別々に通知する。ワーカーが途中でキューを
+    // 取り出しても、走査時に同じルートの両端が揃ったか判断できるようにする。
+    renames: Vec<(usize, notify::event::RenameMode)>,
     all: bool,
 }
 
 impl Changes {
+    const LIMIT: usize = 256;
+
     fn merge(&mut self, other: Self) {
         if self.all {
             return;
         }
         self.keys.extend(other.keys);
-        if other.all || self.keys.len() > 256 {
+        self.paths.extend(other.paths);
+        self.renames.extend(other.renames);
+        if other.all
+            || self.paths.len() > Self::LIMIT
+            || self.keys.len() > Self::LIMIT
+            || self.renames.len() > Self::LIMIT
+        {
             self.keys.clear();
+            self.paths.clear();
+            self.renames.clear();
             self.all = true;
         }
+    }
+
+    fn needs_full_scan(&self) -> bool {
+        use notify::event::RenameMode::{From, To};
+        self.all
+            || self.renames.chunks(2).any(
+                |pair| !matches!(pair, [(from, From), (to, To)] if cfg!(windows) && from == to),
+            )
     }
 
     fn event(
@@ -472,14 +494,21 @@ impl Changes {
         if event.kind.is_access() {
             return changes;
         }
-        // 移動元・移動先の片方しか分からない改名は全件確認で回収する。
-        if event.paths.is_empty()
-            || (matches!(
-                event.kind,
-                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-            ) && event.paths.len() < 2)
-        {
+        if event.paths.is_empty() {
             return full();
+        }
+        if let notify::EventKind::Modify(notify::event::ModifyKind::Name(mode)) = event.kind
+            && let [path] = event.paths.as_slice()
+        {
+            let Some(root) = roots
+                .iter()
+                .position(|root| path.starts_with(root) && path != root)
+            else {
+                return full();
+            };
+            // 対を識別できないときも、全件走査で再検査するパスは残す。
+            // 無視対象の一時ファイルから SKILL.md への移動も対として数える。
+            changes.renames.push((root, mode));
         }
         for path in event.paths {
             if !watched_path(roots, &path, excluded) {
@@ -494,7 +523,8 @@ impl Changes {
                 return full();
             };
             changes.keys.insert(crate::model::skill_key(name));
-            if changes.keys.len() > 256 {
+            changes.paths.insert(path);
+            if changes.paths.len() > Self::LIMIT {
                 return full();
             }
         }
@@ -502,7 +532,7 @@ impl Changes {
     }
 
     fn pending(&self) -> bool {
-        self.all || !self.keys.is_empty()
+        !self.keys.is_empty() || self.needs_full_scan()
     }
 }
 
@@ -709,8 +739,13 @@ fn sync_loop(
         }
         if changed.pending() {
             changes.merge(changed);
-            last_change = clock();
-            first_change.get_or_insert(last_change);
+            if changes.pending() {
+                last_change = clock();
+                first_change.get_or_insert(last_change);
+            } else {
+                // 分割されていた改名の両端とも監視対象外だった。
+                first_change = None;
+            }
         }
         if let Some(net) = &mut network {
             let old = report.network_error.clone();
@@ -761,7 +796,7 @@ fn sync_loop(
         first_change = None;
         let changes = std::mem::take(&mut changes);
         let limited = scanned
-            && !changes.all
+            && !changes.needs_full_scan()
             && !changes.keys.is_empty()
             && clock() < due
             && clock() < full
@@ -769,9 +804,15 @@ fn sync_loop(
             && approval.is_none()
             && restores.is_empty()
             && report.pending_delete.is_none();
-        if clock() >= full {
+        // 更新時刻とサイズを保つコピーもある。定期走査と重なった場合にも
+        // 通知されたパスだけは本文検査とファイル取り込みをやり直す。
+        if changes.all || clock() >= full {
             engine.scanner.invalidate();
             full = clock() + Duration::from_secs(300);
+        } else {
+            for path in &changes.paths {
+                engine.scanner.invalidate_path(path);
+            }
         }
         // 通常の一括削除と復元に伴う削除の承認を混ぜない。
         let restore =
@@ -1016,9 +1057,133 @@ mod tests {
             changes.merge(Changes::event(&roots, &rules, Ok(event)));
         }
         assert!(changes.all && changes.keys.is_empty());
+        let path = roots[0].join("item/SKILL.md");
+        let single =
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any))).add_path(path.clone());
+        let changes = Changes::event(&roots, &rules, Ok(single));
+        assert!(changes.needs_full_scan());
+        assert!(!changes.all);
+        assert_eq!(changes.paths, BTreeSet::from([path]));
         for path in [roots[0].clone(), PathBuf::from("unknown")] {
             let event = Event::new(EventKind::Any).add_path(path);
             assert!(Changes::event(&roots, &rules, Ok(event)).all);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn split_renames_across_polls_preserve_both_ends_and_ignore_unwatched_pairs() {
+        use notify::{
+            Event, EventKind,
+            event::{
+                ModifyKind,
+                RenameMode::{From, To},
+            },
+        };
+        let roots = [PathBuf::from("one"), PathBuf::from("two")];
+        let change = |root: usize, path: &str, mode| {
+            let event = Event::new(EventKind::Modify(ModifyKind::Name(mode)))
+                .add_path(roots[root].join(path));
+            Changes::event(&roots, &Exclusions::default(), Ok(event))
+        };
+        let mut batch = change(0, "first/a", From);
+        assert!(batch.needs_full_scan());
+        let mut next = change(0, "second/b", To);
+        next.merge(change(0, "draft/write.tmp", From));
+        next.merge(change(0, "draft/SKILL.md", To));
+        batch.merge(next);
+        assert!(!batch.needs_full_scan());
+        assert_eq!(
+            batch.keys,
+            BTreeSet::from(["first".into(), "second".into(), "draft".into()])
+        );
+
+        let mut ignored = change(0, ".git/index.lock", From);
+        assert!(ignored.pending());
+        ignored.merge(change(0, ".git/index", To));
+        assert!(!ignored.pending());
+        for (a, b, root) in [(From, To, 1), (To, From, 0), (From, From, 0)] {
+            let mut unknown = change(0, "a", a);
+            unknown.merge(change(root, "b", b));
+            assert!(unknown.needs_full_scan());
+        }
+        for _ in 0..=Changes::LIMIT {
+            batch.merge(change(0, "a", From));
+        }
+        assert!(batch.all && batch.renames.is_empty());
+    }
+
+    #[test]
+    fn notified_same_stamp_edits_refresh_only_the_edited_file() {
+        use crate::storage::{BODY_CHECKS, CAPTURE_MISSES};
+        use notify::{Event, EventKind, event::ModifyKind};
+
+        for at in [1000, 29900] {
+            let (_temp, mut engine, _) = two_files();
+            let (layout, settings) = local_config(&engine);
+            let roots = engine.roots.clone();
+            let file = roots[0].join("a/SKILL.md");
+            fs::write(roots[0].join("a/help"), "unchanged").unwrap();
+            engine.reconcile(&[], None, None).unwrap();
+            let start = Instant::now();
+            let elapsed = std::cell::Cell::new(0);
+            let mut times =
+                [0, at, at + 950, at + 2000, at + 2950, at + 4000, at + 4950].into_iter();
+            let mut history = None;
+            let mut reports = 0;
+            sync_loop(
+                &layout,
+                &settings,
+                engine,
+                None,
+                |_| {
+                    let Some(time) = times.next() else {
+                        return (
+                            Err(mpsc::RecvTimeoutError::Disconnected),
+                            Changes::default(),
+                        );
+                    };
+                    elapsed.set(time);
+                    let mut changes = Changes::default();
+                    if [at, at + 2000, at + 4000].contains(&time) {
+                        let old = file.metadata().unwrap().modified().unwrap();
+                        let value = if time == at + 4000 { "\u{200b}" } else { "now" };
+                        fs::write(&file, value).unwrap();
+                        fs::File::options()
+                            .write(true)
+                            .open(&file)
+                            .unwrap()
+                            .set_modified(old)
+                            .unwrap();
+                        let event =
+                            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(file.clone());
+                        changes = Changes::event(&roots, &settings.excluded_skills, Ok(event));
+                        BODY_CHECKS.set(0);
+                        CAPTURE_MISSES.set(0);
+                    }
+                    (Err(mpsc::RecvTimeoutError::Timeout), changes)
+                },
+                || start + Duration::from_millis(elapsed.get()),
+                |report| {
+                    reports += 1;
+                    assert!(report.error.is_none(), "{:?}", report.error);
+                    if elapsed.get() == 0 {
+                        return;
+                    }
+                    assert_eq!(fs::read(roots[1].join("a/SKILL.md")).unwrap(), b"now");
+                    assert_eq!(report.changed, 1);
+                    if elapsed.get() == at + 4950 {
+                        assert!(report.rule_matches.as_ref().unwrap().contains_key("a"));
+                    } else if let Some(count) = history {
+                        assert_eq!(report.history.len(), count);
+                    } else {
+                        history = Some(report.history.len());
+                        assert_eq!(BODY_CHECKS.get(), 1);
+                        assert_eq!(CAPTURE_MISSES.get(), 1);
+                    }
+                },
+            );
+            assert_eq!(reports, 4);
         }
     }
 

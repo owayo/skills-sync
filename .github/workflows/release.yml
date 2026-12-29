@@ -298,11 +298,24 @@ jobs:
           echo "[GitHub Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
 
   homebrew:
+    name: Update Homebrew cask
     needs: [prepare-release, release]
-    if: ${{ !inputs.dry_run }}
-    uses: ./.github/workflows/homebrew.yml
-    with:
-      tag: ${{ needs.prepare-release.outputs.tag }}
+    if: ${{ !inputs.dry_run && github.repository == 'owayo/skills-sync' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew
+    concurrency: homebrew-skills-sync
+    env:
+      MISE_LOCKED: "1"
+      MISE_DISABLE_TOOLS: "rust,github:tauri-apps/binary-releases"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/homebrew
+        with:
+          deploy-key: ${{ secrets.HOMEBREW_DEPLOY_KEY }}
+          tag: ${{ needs.prepare-release.outputs.tag }}
 
   store:
     name: Submit to Microsoft Store

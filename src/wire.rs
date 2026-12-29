@@ -314,7 +314,7 @@ impl Connection {
         catalog.retain(|path, _| !local.excluded.matches(path));
         validate(&catalog)?;
         if !local.excluded.has_body_rules() {
-            self.fetch(local, &catalog, &local.objects, false, None)?;
+            self.fetch(local, &catalog, &local.objects, None, None)?;
             return Ok(catalog);
         }
         // 対応する相手からは先に本文を取得し、除外したスキルの補助ファイルは要求しない。
@@ -326,7 +326,7 @@ impl Connection {
                 local,
                 &catalog,
                 staged.path(),
-                markers_only,
+                marker_first.then_some(markers_only),
                 Some(&mut inspection),
             )?;
             let mut blocked = BTreeSet::new();
@@ -341,7 +341,7 @@ impl Connection {
                 {
                     continue;
                 }
-                let dir = if staged.path().join(&blob.hash).try_exists()? {
+                let dir = if inspection.is_staged(blob) {
                     staged.path()
                 } else {
                     &local.objects
@@ -356,12 +356,12 @@ impl Connection {
                 });
             }
         }
+        // 除外後も残る参照だけを反映する。同じ内容の別名は一度だけ移動する。
         for version in catalog.values() {
-            if let Some(blob) = &version.value {
-                let file = staged.path().join(&blob.hash);
-                if file.try_exists()? {
-                    inspection.install(staged.path(), blob)?;
-                }
+            if let Some(blob) = &version.value
+                && inspection.is_staged(blob)
+            {
+                inspection.install(staged.path(), blob)?;
             }
         }
         Ok(catalog)
@@ -372,17 +372,19 @@ impl Connection {
         local: &Snapshot,
         catalog: &Catalog,
         destination: &Path,
-        markers_only: bool,
+        marker: Option<bool>,
         mut inspection: Option<&mut inspection::Inspection<'_>>,
     ) -> Result<()> {
         let mut needed: BTreeMap<&str, &Blob> = BTreeMap::new();
         for blob in catalog
             .iter()
-            .filter(|(path, _)| !markers_only || marker_name(path).is_some())
+            .filter(|(path, _)| marker.is_none_or(|wanted| marker_name(path).is_some() == wanted))
             .filter_map(|(_, v)| v.value.as_ref())
         {
-            if !local.objects.join(&blob.hash).try_exists()?
-                && !destination.join(&blob.hash).try_exists()?
+            if !inspection
+                .as_ref()
+                .is_some_and(|check| check.is_staged(blob))
+                && !local.objects.join(&blob.hash).try_exists()?
             {
                 needed.insert(&blob.hash, blob);
             }

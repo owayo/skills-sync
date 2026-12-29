@@ -59,10 +59,15 @@ impl Engine {
     // 古いフォルダの上書きコピーは、履歴上は通常の編集でも内容が巻き戻る。
     // 書き込みや他端末への配信の前に、反映予定の内容を
     // 前回確定した版と比較する。
-    fn overwrite_risk(&self, path: &str, after: &Version) -> Option<ReviewReason> {
+    fn overwrite_risk(
+        &self,
+        path: &str,
+        after: &Version,
+        digests: &mut text::Digests,
+    ) -> Option<ReviewReason> {
         let before = self.ledger.catalog.get(path)?;
         let (old, new) = (before.value.as_ref()?, after.value.as_ref()?);
-        let matches = text::equivalent_to(&self.objects, new);
+        let mut matches = digests.equivalent_to(&self.objects, new);
         if matches(old) {
             return None;
         }
@@ -86,7 +91,7 @@ impl Engine {
                         event
                             .copies
                             .iter()
-                            .any(|copy| copy.files.get(path).is_some_and(&matches))
+                            .any(|copy| copy.files.get(path).is_some_and(&mut matches))
                     })
             })
             .then_some(ReviewReason::Previous)
@@ -98,6 +103,7 @@ impl Engine {
         next: &mut Ledger,
         scans: &[Scan],
         remote: &[Peer<'_>],
+        digests: &mut text::Digests,
     ) -> Result<()> {
         let start = self.ledger.history.len();
         if next.history.len() == start {
@@ -116,7 +122,7 @@ impl Engine {
                 && !after.chosen
                 && effective_mode(self.conflict_mode, name, remote) >= ConflictMode::Safe
             {
-                entry.reason = self.overwrite_risk(&entry.path, after);
+                entry.reason = self.overwrite_risk(&entry.path, after, digests);
                 if after.value.is_none() && checked_counts.insert(name.to_owned()) {
                     let before = file_count(&self.ledger.catalog, name);
                     let remaining = file_count(&next.catalog, name);
@@ -338,7 +344,13 @@ impl Engine {
                     None,
                 )?;
                 edit.chosen = true;
-                return next.merge(&backup.path, edit, &self.objects, excluded);
+                return next.merge(
+                    &backup.path,
+                    edit,
+                    &self.objects,
+                    excluded,
+                    &mut text::Digests::default(),
+                );
             }
         };
 
@@ -436,13 +448,31 @@ fn overwrite_checks_the_new_text_only_once_across_history() {
         .unwrap();
         engine
             .ledger
-            .merge(path, edit, &engine.objects, &Exclusions::default())
+            .merge(
+                path,
+                edit,
+                &engine.objects,
+                &Exclusions::default(),
+                &mut text::Digests::default(),
+            )
             .unwrap();
     }
     assert_eq!(engine.ledger.history.len(), 8);
     let after = Version::edit(None, "local", Some(store("version 9\n")), None).unwrap();
     text::DIGEST_READS.set(0);
-    assert_eq!(engine.overwrite_risk(path, &after), None);
+    assert_eq!(
+        engine.overwrite_risk(path, &after, &mut text::Digests::default()),
+        None
+    );
     // 履歴 8 件と現行版、新版を 1 回ずつ。
     assert_eq!(text::DIGEST_READS.get(), 10);
+
+    // 新版がバイナリのときも、履歴の件数だけ開き直さない。
+    let binary = Version::edit(None, "local", Some(store("version \0\n")), None).unwrap();
+    text::DIGEST_READS.set(0);
+    assert_eq!(
+        engine.overwrite_risk(path, &binary, &mut text::Digests::default()),
+        None
+    );
+    assert_eq!(text::DIGEST_READS.get(), 1);
 }

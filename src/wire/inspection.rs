@@ -180,17 +180,21 @@ impl Inspection<'_> {
     // seal が検証したファイルそのものを記録する。パスを開き直すと差し替えを見逃す。
     pub(super) fn received(&mut self, file: &File, blob: &Blob) -> Result<()> {
         let stamp = Stamp::from_handle(file, blob)?;
-        if stamp.identity.is_some() {
-            self.staged.insert(
-                blob.hash.clone(),
-                Entry {
-                    stamp,
-                    marker: None,
-                    helper: None,
-                },
-            );
-        }
+        // ファイル ID が取れない場合も保存先は記録する。本文の検査結果を
+        // 再利用できるかどうかは blocked と install で別に判断する。
+        self.staged.insert(
+            blob.hash.clone(),
+            Entry {
+                stamp,
+                marker: None,
+                helper: None,
+            },
+        );
         Ok(())
+    }
+
+    pub(super) fn is_staged(&self, blob: &Blob) -> bool {
+        self.staged.contains_key(&blob.hash)
     }
 
     fn remember(&self, blob: &Blob, entry: Entry) {
@@ -303,6 +307,27 @@ mod tests {
         };
         fs::write(dir.join(&blob.hash), text).unwrap();
         blob
+    }
+
+    #[test]
+    fn staged_membership_ends_at_install_even_without_file_identity() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let staged = tempfile::tempdir_in(root.path())?;
+        let cache = InspectionCache::default();
+        let rules = Exclusions::default();
+        let mut check = cache.begin(&rules, root.path());
+        let local = store(root.path(), "local");
+        let incoming = store(staged.path(), "incoming");
+        assert!(!check.is_staged(&local));
+        let file = File::open(staged.path().join(&incoming.hash))?;
+        check.received(&file, &incoming)?;
+        drop(file);
+        check.staged.get_mut(&incoming.hash).unwrap().stamp.identity = None;
+        assert!(check.is_staged(&incoming));
+        check.install(staged.path(), &incoming)?;
+        assert!(!check.is_staged(&incoming));
+        assert_eq!(fs::read(root.path().join(incoming.hash))?, b"incoming");
+        Ok(())
     }
 
     #[test]

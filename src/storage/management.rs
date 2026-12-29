@@ -183,11 +183,12 @@ impl InventoryCache {
             *self = Self::default();
             return Ok((inventory(roots, None)?, None));
         }
-        if self.rules.rules() != rules.rules()
-            || self.rules.exclude_invisible != rules.exclude_invisible
-        {
+        if self.rules.exclude_invisible != rules.exclude_invisible {
             self.files.clear();
         }
+        // キーワードは直下の SKILL.md だけに適用する。補助ファイルに
+        // ついては不可視文字の設定が同じなら、未変更の判定を使える。
+        let body_changed = !self.rules.body_rules().eq(rules.body_rules());
         let mut next = BTreeMap::new();
         let mut hits = BTreeMap::new();
         let mut error = None;
@@ -200,7 +201,13 @@ impl InventoryCache {
                 return;
             }
             let hit = match self.files.remove(path) {
-                Some((old, size, hit)) if time == old && len == size => hit,
+                Some((old, size, hit))
+                    if time == old
+                        && len == size
+                        && (!body_changed || path != dir.join("SKILL.md")) =>
+                {
+                    hit
+                }
                 _ => {
                     let read = || -> Result<_> {
                         ensure!(len <= super::MAX_SIZE, msg("error.file_limit"));
@@ -241,6 +248,41 @@ impl InventoryCache {
         }
         Ok((skills, error))
     }
+}
+
+#[test]
+fn changing_keywords_rechecks_only_files_affected_by_the_rule() -> Result<()> {
+    use crate::model::exclusions::Target;
+    let tmp = tempfile::tempdir()?;
+    let roots = [tmp.path().to_path_buf()];
+    let dir = roots[0].join("review");
+    fs::create_dir_all(dir.join("example"))?;
+    for file in ["SKILL.md", "example/SKILL.md", "help"] {
+        fs::write(dir.join(file), "sample")?;
+    }
+    let mut cache = InventoryCache::default();
+    let mut rules = Exclusions::default();
+    let mut check = |rules: &mut Exclusions, opened, hit| -> Result<()> {
+        cache.opened = 0;
+        let (_, error) = cache.scan(&roots, rules)?;
+        assert!(error.is_none());
+        assert_eq!(cache.opened, opened);
+        assert_eq!(rules.rule_for("review"), hit);
+        Ok(())
+    };
+    check(&mut rules, 3, None)?;
+    rules.save_rule(None, Target::Name, "other")?;
+    check(&mut rules, 0, None)?;
+    rules.save_rule(None, Target::Body, "sample")?;
+    check(&mut rules, 1, Some(RuleMatch::Keyword(1)))?;
+    rules.save_rule(Some(0), Target::Name, "unused")?;
+    check(&mut rules, 0, Some(RuleMatch::Keyword(1)))?;
+    rules.remove_rule(0);
+    check(&mut rules, 1, Some(RuleMatch::Keyword(0)))?;
+    rules.save_rule(Some(0), Target::Name, "review")?;
+    check(&mut rules, 0, Some(RuleMatch::Keyword(0)))?;
+    rules.remove_rule(0);
+    check(&mut rules, 3, None)
 }
 
 #[test]

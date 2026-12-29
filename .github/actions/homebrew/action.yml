@@ -1,0 +1,63 @@
+name: Update Homebrew cask
+description: Verify the published archive and update the tap using its SSH deploy key.
+inputs:
+  deploy-key:
+    description: Write-enabled SSH deploy key for the tap
+    required: true
+  tag:
+    description: Expected release tag, or empty for the latest stable release
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Require the Homebrew deploy key
+      shell: bash
+      env:
+        DEPLOY_KEY: ${{ inputs.deploy-key }}
+      run: |
+        if [[ ! "$DEPLOY_KEY" =~ [^[:space:]] ]]; then
+          echo "::error::Set HOMEBREW_DEPLOY_KEY in the homebrew environment before updating the tap."
+          exit 1
+        fi
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        minimum_release_age: 14d
+        cache: false
+        install_args: python
+    - name: Check out the tap
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: owayo/homebrew-skills-sync
+        path: tap
+        ref: main
+        ssh-key: ${{ inputs.deploy-key }}
+    - name: Verify the published Apple silicon archive and update the cask
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ inputs.tag }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(python3 packaging/homebrew/update.py tap/Casks/skills-sync.rb "$RELEASE_TAG")
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+    - name: Push the cask to the tap
+      working-directory: tap
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "$(git remote get-url --push origin)" != git@github.com:owayo/homebrew-skills-sync.git ]]; then
+          echo "::error::Expected the SSH remote for the Homebrew tap."
+          exit 1
+        fi
+        if git diff --quiet -- Casks/skills-sync.rb; then
+          echo "Skills Sync $VERSION is already up to date"
+          git push --dry-run origin HEAD:refs/heads/main
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git diff --check
+        git commit -m "chore(cask): update Skills Sync to $VERSION" \
+          -m "Install the Apple silicon archive from https://github.com/owayo/skills-sync/releases/tag/v$VERSION. Pin the SHA-256 verified against the checksums published with this release." \
+          -- Casks/skills-sync.rb
+        git push origin HEAD:refs/heads/main
