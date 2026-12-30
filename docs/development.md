@@ -1,6 +1,6 @@
 # Development
 
-[Back to README](../README.md) · [日本語](development.ja.md) · [Architecture decisions](adr/README.md)
+[Back to README](../README.md) · [日本語](development.ja.md) · [Architecture decisions](adr/README.md) · [Report a vulnerability](../SECURITY.md)
 
 Skills Sync is built with Rust and GPUI.
 

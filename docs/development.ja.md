@@ -1,6 +1,6 @@
 # 開発
 
-[README に戻る](../README.ja.md) · [English](development.md) · [設計判断の一覧](adr/README.md)
+[README に戻る](../README.ja.md) · [English](development.md) · [設計判断の一覧](adr/README.md) · [脆弱性の報告](../SECURITY.md#脆弱性の報告)
 
 Skills Sync は Rust と GPUI で作られています。
 

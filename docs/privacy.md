@@ -1,6 +1,6 @@
 # Skills Sync privacy policy
 
-[日本語](privacy.ja.md) · Updated December 27, 2026
+[日本語](privacy.ja.md) · Updated December 30, 2026
 
 Skills Sync is a desktop app published by owayo. It works without an account. The app does not send your skills, usage statistics or diagnostic reports to owayo. It has no ads or analytics.
 
@@ -23,5 +23,7 @@ You can exclude skills or pause syncing. Closing the window leaves the app runni
 To remove local app data, turn off Start at login, quit the app from the tray or menu bar, and delete the [settings and history folder](configuration.md#settings-and-history-on-disk). This permanently removes local recovery copies. Manage the original skill folders and copies on other computers separately. Uninstalling alone may leave data on disk.
 
 ## Contact
+
+To report a vulnerability, use the [private reporting instructions](../SECURITY.md).
 
 For privacy questions, use [GitHub Issues](https://github.com/owayo/skills-sync/issues). Posts are public. Do not include keys, private paths, file contents or other personal information. [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) and the [Microsoft Store](https://privacy.microsoft.com/en-us/privacystatement) handle information about use of their services under their own privacy policies.
