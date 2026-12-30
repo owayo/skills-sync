@@ -1,6 +1,6 @@
 # 開発
 
-[README に戻る](../README.ja.md) · [English](development.md)
+[README に戻る](../README.ja.md) · [English](development.md) · [設計判断の一覧](adr/README.md)
 
 Skills Sync は Rust と GPUI で作られています。
 
@@ -72,7 +72,12 @@ sh packaging/bundle-macos.sh target/release/skills-sync
 
 GitHub Actions の「CI」を手動実行しても、公開せずに両 OS のアプリとインストーラーを取得できます。[ビルドと配布の手順](../packaging/README.md)に検証方法をまとめています。
 
-CI は Linux で `Cargo.toml` から版を取得します。版が決まると、macOS の品質検査が待機中でも実行中でも、両 OS のビルドを開始できます。そのため、品質検査に失敗する変更でも両 OS のビルド時間を消費することがあります。同じリビジョンで品質検査と両方のビルドが成功した場合だけ、インストーラーを作成します。
+`docs/**`、`README.md`、`README.*.md` だけを変更した場合、push やプルリクエストで CI は起動しません。手動では実行できます。
+
+Ubuntu で `Cargo.toml` から版を取得すると、macOS と Windows のジョブがそれぞれ動き始めます。各ジョブでリリース版をビルド、テストし、アーカイブからインストーラーを作って検証します。OS ごとに検証を終えた時点で成果物を取得できます。詳しくは [ADR 0001](adr/0001-native-ci.md#日本語) をご覧ください。
+
+- macOS ではビルド前に `make setup`、`make ci`、`make test-install` を実行します。
+- Windows ではテスト用 MSIX とローカル更新も確認します。
 
 ## Homebrew の Cask
 

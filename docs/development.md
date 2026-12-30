@@ -1,6 +1,6 @@
 # Development
 
-[Back to README](../README.md) · [日本語](development.ja.md)
+[Back to README](../README.md) · [日本語](development.ja.md) · [Architecture decisions](adr/README.md)
 
 Skills Sync is built with Rust and GPUI.
 
@@ -72,7 +72,9 @@ sh packaging/bundle-macos.sh target/release/skills-sync
 
 You can also run the CI workflow in GitHub Actions to get the apps and installers for both platforms without publishing a release. See the [packaging and verification guide](../packaging/README.md) (Japanese).
 
-CI reads the version from `Cargo.toml` on Linux. Once the version is available, both native builds can start while macOS quality checks are still queued or running. A failed quality check can therefore consume build time on both platforms. Installer packaging requires the checks and both builds to pass for the same revision.
+CI skips pushes and pull requests that change only `docs/**`, `README.md` or `README.*.md`. You can still start it manually.
+
+Ubuntu reads the version from `Cargo.toml`. The macOS and Windows jobs then run independently. Each builds and tests the release binary, packages it in a portable archive and verifies an installer built from that archive. The macOS job first runs `make setup`, `make ci` and `make test-install`. Windows also checks the test MSIX and local updates. [ADR 0001](adr/0001-native-ci.md) explains why a successful job can upload its files while the other platform is still waiting for a runner.
 
 ## Homebrew cask
 

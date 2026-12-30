@@ -2,7 +2,7 @@
 
 ## 公開せずに試す
 
-GitHub の **Actions → CI → Run workflow** でブランチを選びます。完了したら実行結果の Artifacts から `skills-sync-<version>-macos-arm64.pkg` または `skills-sync-<version>-windows-x64-setup.exe` をダウンロードします。アプリを直接展開して使うための CPU 別アーカイブも同じ場所にあります。
+GitHub の **Actions → CI → Run workflow** でブランチを選びます。[OS ごとのジョブ](../docs/adr/0001-native-ci.md#日本語)で検証が済んだら、実行結果の Artifacts から `skills-sync-<バージョン>-macos-arm64.pkg` または `skills-sync-<バージョン>-windows-x64-setup.exe` をダウンロードします。アプリを直接展開して使うための CPU 別アーカイブも同じ場所にあります。
 
 インストーラーとアーカイブのどちらにも [MIT ライセンス](../LICENSE)が入ります。検証時に原文と照合するファイルは次のとおりです。
 
