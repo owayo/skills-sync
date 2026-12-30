@@ -13,7 +13,9 @@ jobs:
     if: github.repository == 'owayo/skills-sync' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: homebrew
+    environment:
+      name: Homebrew
+      url: https://github.com/owayo/homebrew-skills-sync
     concurrency: homebrew-skills-sync
     env:
       MISE_LOCKED: "1"

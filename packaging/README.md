@@ -55,7 +55,7 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 更新に失敗した場合は、原因を解消してから `gh workflow run homebrew.yml --ref main` で最新の正式版を再同期します。再リリースは不要です。すでに一致していれば変更しません。古い版への差し戻しや同じ版のハッシュ変更は拒否します。
 
-書き込み用のデプロイキーは `owayo/homebrew-skills-sync` 専用です。秘密鍵は `owayo/skills-sync` の GitHub Actions 環境 `homebrew` に `HOMEBREW_DEPLOY_KEY` として登録し、ブランチ `main` だけに使用を許可します。Release と手動更新はそれぞれのジョブでこの環境を指定します。鍵が空の場合は tap の取得前に停止するので、環境名とシークレットの設定を確認してください。
+書き込み用のデプロイキーは `owayo/homebrew-skills-sync` 専用です。秘密鍵は `owayo/skills-sync` の GitHub Actions 環境 `Homebrew` に `HOMEBREW_DEPLOY_KEY` として登録し、ブランチ `main` だけに使用を許可します。Release と手動更新はそれぞれのジョブでこの環境を指定します。鍵が空の場合は tap の取得前に停止するので、環境名とシークレットの設定を確認してください。
 
 ## Microsoft Store に提出する
 
@@ -86,7 +86,7 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 手元で `make store` を実行するときは、表の下 3 項目を同名の環境変数に設定してください。
 
-Environment `microsoft-store` はブランチ `main` のみを許可し、タグを許可しません。提出に使う Entra アプリのテナント ID、クライアント ID、専用キーは、この環境の Secrets `AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET` に登録します。キーの期限が来る前に更新してください。
+Environment `Microsoft Store` はブランチ `main` のみを許可し、タグを許可しません。提出に使う Entra アプリのテナント ID、クライアント ID、専用キーは、この環境の Secrets `AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET` に登録します。キーの期限が来る前に更新してください。
 
 ## 手元の Mac で作る
 

@@ -20,7 +20,7 @@ runs:
         DEPLOY_KEY: ${{ inputs.deploy-key }}
       run: |
         if [[ ! "$DEPLOY_KEY" =~ [^[:space:]] ]]; then
-          echo "::error::Set HOMEBREW_DEPLOY_KEY in the homebrew environment before updating the tap."
+          echo "::error::Set HOMEBREW_DEPLOY_KEY in the Homebrew environment before updating the tap."
           exit 1
         fi
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
