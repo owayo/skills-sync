@@ -7,6 +7,10 @@ inputs:
   tag:
     description: Expected release tag, or empty for the latest stable release
     default: ""
+outputs:
+  result:
+    description: Whether the tap was updated or already current
+    value: ${{ steps.push.outputs.result }}
 runs:
   using: composite
   steps:
@@ -41,6 +45,7 @@ runs:
         version=$(python3 packaging/homebrew/update.py tap/Casks/skills-sync.rb "$RELEASE_TAG")
         echo "VERSION=$version" >> "$GITHUB_ENV"
     - name: Push the cask to the tap
+      id: push
       working-directory: tap
       shell: bash
       run: |
@@ -52,6 +57,7 @@ runs:
         if git diff --quiet -- Casks/skills-sync.rb; then
           echo "Skills Sync $VERSION is already up to date"
           git push --dry-run origin HEAD:refs/heads/main
+          echo "result=already current" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         git config user.name "github-actions[bot]"
@@ -61,3 +67,4 @@ runs:
           -m "Install the Apple silicon archive from https://github.com/owayo/skills-sync/releases/tag/v$VERSION. Pin the SHA-256 verified against the checksums published with this release." \
           -- Casks/skills-sync.rb
         git push origin HEAD:refs/heads/main
+        echo "result=updated" >> "$GITHUB_OUTPUT"

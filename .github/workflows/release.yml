@@ -16,9 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  # A preview waiting for a macOS runner must not block a production release.
-  group: ${{ inputs.dry_run && format('release-preview-{0}', github.ref) || 'release' }}
-  cancel-in-progress: ${{ inputs.dry_run }}
+  group: release
+  cancel-in-progress: false
 
 env:
   MISE_LOCKED: "1"
@@ -117,7 +116,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock
-          git commit -m "chore(release): ${TAG}" -m "Update Cargo.toml and Cargo.lock for the desktop installers, portable archives and Microsoft Store package built from this commit."
+          git commit -m "chore(release): ${TAG}"
           git tag -a "${TAG}" -m "${TAG}"
           git push --atomic origin "HEAD:refs/heads/${DEFAULT_BRANCH}" "refs/tags/${TAG}"
 
@@ -154,23 +153,28 @@ jobs:
           - os: windows-latest
             platform: windows-x64
             target: x86_64-pc-windows-msvc
-            archive: x86_64-pc-windows-msvc.zip
-            installer: windows-x64-setup.exe
+            asset_name: skills-sync-${{ needs.prepare-release.outputs.version }}-x86_64-pc-windows-msvc.zip
+            installer_name: skills-sync-${{ needs.prepare-release.outputs.version }}-windows-x64-setup.exe
           - os: macos-latest
             platform: macos-arm64
             target: aarch64-apple-darwin
-            archive: aarch64-apple-darwin.tar.gz
-            installer: macos-arm64.pkg
+            asset_name: skills-sync-${{ needs.prepare-release.outputs.version }}-aarch64-apple-darwin.tar.gz
+            installer_name: skills-sync-${{ needs.prepare-release.outputs.version }}-macos-arm64.pkg
     env:
       VERSION: ${{ needs.prepare-release.outputs.version }}
-      ARCHIVE: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.archive }}
-      INSTALLER: skills-sync-${{ needs.prepare-release.outputs.version }}-${{ matrix.installer }}
+      ARCHIVE: ${{ matrix.asset_name }}
+      INSTALLER: ${{ matrix.installer_name }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.prepare-release.outputs.commit }}
+          ref: ${{ inputs.dry_run && needs.prepare-release.outputs.commit || format('refs/tags/{0}', needs.prepare-release.outputs.tag) }}
+      - name: Verify the release source
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.prepare-release.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ inputs.dry_run }}
         with:
@@ -201,7 +205,7 @@ jobs:
         run: |
           ./packaging/store/package.ps1 -Binary "target/${{ matrix.target }}/release/skills-sync.exe" -Version $env:VERSION -TestOnly:($env:TEST_ONLY -eq 'true')
       - name: Save the unsigned MSIX for Partner Center
-        if: runner.os == 'Windows' && !inputs.dry_run && vars.STORE_IDENTITY_NAME != ''
+        if: ${{ runner.os == 'Windows' && !inputs.dry_run && vars.STORE_IDENTITY_NAME != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: store-msix
@@ -210,16 +214,18 @@ jobs:
       - name: Archive portable app
         shell: bash
         run: bash packaging/archive.sh "${{ matrix.target }}" "$VERSION"
+      - uses: ./.github/actions/installer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ env.ARCHIVE }}
           archive: false
           if-no-files-found: error
-      - uses: ./.github/actions/installer
 
   release:
     needs: [prepare-release, build]
     runs-on: ubuntu-latest
+    outputs:
+      assets: ${{ steps.verify.outputs.assets }}
     permissions:
       contents: write
     env:
@@ -233,6 +239,7 @@ jobs:
           skip-decompress: true
 
       - name: Verify assets and write SHA256SUMS
+        id: verify
         run: |
           set -euo pipefail
           cd release
@@ -251,6 +258,11 @@ jobs:
           sha256sum -- "${files[@]}" > "SHA256SUMS-${VERSION}.txt"
           sha256sum --check "SHA256SUMS-${VERSION}.txt"
           cat "SHA256SUMS-${VERSION}.txt" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'assets<<EOF'
+            printf -- '- `%s`\n' "${files[@]}" "SHA256SUMS-${VERSION}.txt"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: release/SHA256SUMS-${{ env.VERSION }}.txt
@@ -304,6 +316,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: homebrew
+    outputs:
+      result: ${{ steps.cask.outputs.result }}
     concurrency: homebrew-skills-sync
     env:
       MISE_LOCKED: "1"
@@ -311,8 +325,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare-release.outputs.commit }}
           persist-credentials: false
       - uses: ./.github/actions/homebrew
+        id: cask
         with:
           deploy-key: ${{ secrets.HOMEBREW_DEPLOY_KEY }}
           tag: ${{ needs.prepare-release.outputs.tag }}
@@ -352,3 +368,46 @@ jobs:
         run: |
           python3 packaging/store/submit.py "dist/store/skills-sync-$VERSION-windows-x64.msix" \
             --version "$VERSION" --product "$PRODUCT"
+
+  release-summary:
+    needs: [prepare-release, build, release, homebrew, store]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Summarize release and distribution
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          PREPARE: ${{ needs.prepare-release.result }}
+          BUILD: ${{ needs.build.result }}
+          RELEASE: ${{ needs.release.result }}
+          HOMEBREW: ${{ needs.homebrew.outputs.result || needs.homebrew.result }}
+          STORE: ${{ needs.store.result }}
+          ASSETS: ${{ needs.release.outputs.assets }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SUBMIT: ${{ inputs.store }}
+        run: |
+          {
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "## Preview ${TAG} (no tag, publication or submission)"
+            elif [[ "$RELEASE" == success ]]; then
+              echo "## [Release $TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)"
+            else
+              echo "## Release ${TAG} incomplete"
+            fi
+            if [[ "$SUBMIT" == false && "$DRY_RUN" == false ]]; then
+              STORE="skipped (submission disabled)"
+            fi
+            echo
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| Prepare | $PREPARE |"
+            echo "| Build and test | $BUILD |"
+            echo "| Verify assets and publish if requested | $RELEASE |"
+            echo "| Homebrew | $HOMEBREW |"
+            echo "| Microsoft Store submission | $STORE |"
+            echo
+            echo "### Verified files"
+            echo
+            echo "${ASSETS:-No verified files.}"
+          } >> "$GITHUB_STEP_SUMMARY"
