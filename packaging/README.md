@@ -51,7 +51,7 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 
 正式版の公開と添付ファイルの検証が終わると、`store` の設定にかかわらず Release の **Update Homebrew cask** ジョブが動きます。[手動更新](../.github/workflows/homebrew.yml)と同じ[更新処理](../.github/actions/homebrew/action.yml)を使います。`dry_run` では tap に接続しません。
 
-最新の正式版が今回のタグと一致することを確認し、`skills-sync-<version>-aarch64-apple-darwin.tar.gz` の SHA-256 を同じ版の `SHA256SUMS-<version>.txt` と照合します。[Cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb) の版とハッシュを更新すると、[tap の CI](https://github.com/owayo/homebrew-skills-sync/actions/workflows/test.yml) が Apple Silicon 搭載の Mac でインストール、署名、起動、アンインストールを確認します。
+最新の正式版が今回のタグと一致することを確認し、`skills-sync-<バージョン>-aarch64-apple-darwin.tar.gz` の SHA-256 を同じ版の `SHA256SUMS-<バージョン>.txt` と照合します。[Cask](https://github.com/owayo/homebrew-skills-sync/blob/main/Casks/skills-sync.rb) の版とハッシュを更新すると、[tap の CI](https://github.com/owayo/homebrew-skills-sync/actions/workflows/test.yml) が Apple Silicon 搭載の Mac でインストール、署名、起動、アンインストールを確認します。
 
 更新に失敗した場合は、原因を解消してから `gh workflow run homebrew.yml --ref main` で最新の正式版を再同期します。再リリースは不要です。すでに一致していれば変更しません。古い版への差し戻しや同じ版のハッシュ変更は拒否します。
 
@@ -62,18 +62,20 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 ### 初回提出
 
 1. `main` で **Release** を実行します。`dry_run` と `store` は両方オフにします。GitHub Releases の公開後、実行結果の Artifacts から `store-msix` をダウンロードし、ZIP を展開します。署名前の MSIX は GitHub Releases の添付ファイルには含めません。
-2. [Skills Sync の Partner Center](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/overview) で申請を作成し、`skills-sync-<version>-windows-x64.msix` をアップロードします。MSIX の版は `<version>.0` です。対象は無料の x64 パッケージ 1 個です。
+2. [Skills Sync の Partner Center](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/overview) で申請を作成し、`skills-sync-<バージョン>-windows-x64.msix` をアップロードします。MSIX の版は `<バージョン>.0` です。対象は無料の x64 パッケージ 1 個です。
 3. 配布市場、価格、プロパティ、年齢区分、プライバシー情報、スクリーンショット、[英語と日本語の掲載文](store/listings.toml)を確認して提出します。制限付き機能 `runFullTrust` の説明には、ユーザーが選んだフォルダ内のファイルを監視、読み書きし、通知領域で同期を続けるデスクトップアプリであることを記載します。[提出 API は初回の申請を Partner Center で作成する必要があります](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services)。
 
 ### 公開済みのアプリを更新する
 
-`main` で `dry_run` をオフ、`store` をオンにして **Release** を実行します。GitHub Releases の添付ファイルを検証した後、`store` ジョブが公開中の申請を複製します。MSIX、説明、機能一覧、リリースノートを差し替え、審査に渡したところで終了します。審査結果と公開日時は Partner Center で確認します。
+`main` で `dry_run` をオフ、`store` をオンにして **Release** を実行します。GitHub Releases の添付ファイルを検証した後、`store` ジョブが公開中の申請を複製します。差し替えるのは MSIX と掲載文（説明、機能一覧、リリースノート）です。ジョブは審査に渡した時点で終了するため、審査結果と公開日時は Partner Center で確認してください。
 
-画像、キーワード、価格、公開方法、プライバシー情報、言語の追加は Partner Center で管理します。手動で変更する版では `store` をオフにしてください。下書きや審査中の申請がすでにある場合、ジョブはそれを変更せずに停止します。失敗したら Summary の申請を確認し、未提出であることを確認してから失敗したジョブだけを再実行してください。API が作成した申請を画面で編集すると、API から確定できなくなります。
+画像やキーワードの変更、言語の追加には Partner Center を使います。価格、公開方法、プライバシー情報もここで管理します。手動で変更する版では `store` をオフにしてください。
+
+下書きや審査中の申請がすでにある場合、ジョブはそれを変更せずに停止します。失敗したら Summary に記載された申請が未提出であることを確かめ、失敗したジョブだけを再実行してください。API が作成した申請を画面で編集すると、API から確定できなくなります。
 
 ### GitHub の設定
 
-リポジトリの Actions 変数は [Partner Center の製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) に合わせます。4 項目すべて未設定で `store` がオフの場合、テスト用の検査だけを行います。
+リポジトリの Actions 変数は [Partner Center の製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) に合わせます。4 項目すべて未設定で `store` がオフの場合は、テスト用 MSIX だけを検証します。
 
 | 変数 | 製品 ID の欄 |
 |---|---|
@@ -81,6 +83,8 @@ magick assets/app-icon.png -depth 8 -define icon:auto-resize=256,64,48,40,32,24,
 | `STORE_IDENTITY_NAME` | Package/Identity/Name |
 | `STORE_PUBLISHER` | Package/Identity/Publisher（`CN=` を含む） |
 | `STORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+
+手元で `make store` を実行するときは、表の下 3 項目を同名の環境変数に設定してください。
 
 Environment `microsoft-store` はブランチ `main` のみを許可し、タグを許可しません。提出に使う Entra アプリのテナント ID、クライアント ID、専用キーは、この環境の Secrets `AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET` に登録します。キーの期限が来る前に更新してください。
 
@@ -106,6 +110,6 @@ mise exec -- cargo build --release --locked --target-dir target --target x86_64-
 ./packaging/build-windows.ps1 -Script packaging/windows.nsi -Binary target/x86_64-pc-windows-msvc/release/skills-sync.exe
 ```
 
-スクリプトは `makensis.exe /VERSION` の結果を mise の指定と照合し、リポジトリ直下に `skills-sync-<version>-windows-x64-setup.exe` を作ります。版が合わない場合は `mise which makensis.exe` で実行ファイルの場所を確認してください。
+スクリプトは `makensis.exe /VERSION` の結果を mise の指定と照合し、リポジトリ直下に `skills-sync-<バージョン>-windows-x64-setup.exe` を作ります。版が合わない場合は `mise which makensis.exe` で実行ファイルの場所を確認してください。
 
 NSIS を更新するときは、`mise.toml` のタグを変更し、`mise lock -p windows-x64 -p macos-arm64 -p linux-x64` を実行します。[配布元のリリース](https://github.com/tauri-apps/binary-releases/releases)で Windows 用 ZIP の URL と SHA-256 を確認し、[mise.lock](../mise.lock) と照合してください。

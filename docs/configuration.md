@@ -56,6 +56,14 @@ In Settings, set Language to Auto, 日本語, or English. Auto uses the first su
 
 When history exceeds 2,048 entries or 100,000 file references, the app keeps up to 1,024 recent entries in the active index and moves older index entries to `archive/`. Stored data is not deleted automatically. Monitor available disk space.
 
+## Homebrew
+
+On an Apple Silicon Mac, use the [Skills Sync cask](https://github.com/owayo/homebrew-skills-sync) to install the app in Applications.
+
+```bash
+brew install --cask owayo/skills-sync/skills-sync
+```
+
 ## Installer options
 
 During an update, the installer closes the copy of Skills Sync at the installation path before replacing it. It force-quits the app if it stops responding.

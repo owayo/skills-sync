@@ -11,6 +11,8 @@ git clone https://github.com/owayo/skills-sync.git
 cd skills-sync
 ```
 
+Windows では Git Bash で Make を実行してください。PowerShell 7 から Git Bash を開くと、検索パスの違いで `Get-FileHash` が見つからないことがあります。インストールや MSIX 作成時には Windows PowerShell 既定のモジュール検索パスを使います。
+
 <!-- standard:dev:start -->
 [mise](https://mise.jdx.dev/) が必要です。ツールの版は `mise.toml` で固定しています。
 
@@ -91,7 +93,7 @@ Windows x64 と Windows SDK が必要です。Git Bash で `make store-check` �
 
 Windows x64 では [Cargo の設定](../.cargo/config.toml)で C ランタイムを実行ファイルに組み込みます。MSIX の作成時に `dumpbin` で Visual C++ ランタイム DLL への依存が見つかった場合は、環境変数 `RUSTFLAGS` が設定を上書きしていないか確認してください。
 
-提出用の MSIX を手元で作るときは、[製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) の Name、Publisher、PublisherDisplayName をそれぞれ `STORE_IDENTITY_NAME`、`STORE_PUBLISHER`、`STORE_PUBLISHER_DISPLAY_NAME` に設定し、`make store` を実行します。`dist/store/` に署名前の MSIX ができます。
+提出用の MSIX を手元で作るときは、[製品 ID](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) のパッケージ名と発行元の情報を[パッケージ作成手順の表](../packaging/README.md#github-の設定)に従って環境変数に設定します。`make store` を実行すると、`dist/store/` に署名前の MSIX ができます。
 
 GitHub Actions の **Release** では、各 OS の `Package` ジョブがビルドからインストーラーの検証までを同じランナーで実行します。`dry_run` をオンにすると、テスト用 MSIX と両 OS の配布物を検証し、SHA-256 の一覧を出力します。`store` は既定でオンですが、試行時は提出しません。初回は `store` をオフにして本番実行し、成果物 `store-msix` を使って Partner Center から提出します。初回公開後は `main` で `store` をオンにすると、GitHub Release の検証後に MSIX と[日英の掲載文](../packaging/store/listings.toml)を審査に提出します。詳しくは[提出と再実行の手順](../packaging/README.md#microsoft-store-に提出する)をご覧ください。
 
@@ -108,4 +110,4 @@ cargo test --release --locked benchmark_body_search -- --ignored --nocapture
 cargo test --release --locked benchmark_unmanaged_folders -- --ignored --nocapture
 ```
 
-フォルダのベンチマークでは、スキル 1 件と管理外のフォルダ 0 個または 128 個をスキャンします。ディスク上のファイルを増やさず、前回のファイル記録を 0 件と 8,192 件に変えて比較します。各条件で 1 回の予備実行後、7 回の所要時間をマイクロ秒で表示します。
+フォルダのベンチマークでは、スキル 1 件と管理外のフォルダ 0 個または 128 個をスキャンします。ディスク上のファイル数は同じまま、前回のファイル記録が 0 件の場合と 8,192 件の場合を比較できます。各条件で 1 回の予備実行後、7 回の所要時間をマイクロ秒で表示します。

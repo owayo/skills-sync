@@ -19,11 +19,7 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
-</p>
-
-<p align="center">
-  <a href="https://apps.microsoft.com/detail/9PGDCPHHJK89"><img src="https://get.microsoft.com/images/ja%20dark.svg" alt="Microsoft Store からダウンロード"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
 </p>
 
 <p align="center">
@@ -48,21 +44,9 @@ Mac で Claude Code の `~/.claude/skills/review/SKILL.md` を編集すると、
 
 ## 動作環境
 
-macOS（Apple Silicon）と Windows x64 に対応しています。複数の PC で同期するには、PC 同士が直接通信でき、両方で Skills Sync が起動している必要があります。
+macOS（Apple Silicon）と Windows x64 に対応しています。Microsoft Store 版には Windows ビルド 19041 以降が必要です。複数の PC で同期するには、PC 同士が直接通信でき、両方で Skills Sync が起動している必要があります。
 
 ## インストール
-
-Windows x64 版は、公開後に [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) からもインストールできます。
-
-Apple Silicon 搭載の Mac では [Homebrew](https://github.com/owayo/homebrew-skills-sync) でインストールできます。
-
-```sh
-brew install --cask owayo/skills-sync/skills-sync
-```
-
-Mac 版は Apple の公証を受けていません。初回起動時に macOS がアプリを開けない場合は、[Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
-
-### GitHub Releases からダウンロード
 
 <!-- standard:install:start -->
 [GitHub Releases](https://github.com/owayo/skills-sync/releases/latest) の **Assets** からお使いの環境に合うファイルをダウンロードします。インストーラーを実行するか、アーカイブを展開してアプリを起動します。各リリースには、取得したファイルを確かめるための `SHA256SUMS-<バージョン>.txt` も添付しています。
@@ -70,14 +54,21 @@ Mac 版は Apple の公証を受けていません。初回起動時に macOS �
 | プラットフォーム | ファイル |
 |---|---|
 | macOS (Apple Silicon) | `skills-sync-<バージョン>-aarch64-apple-darwin.tar.gz` |
-| macOS (Apple Silicon) | `skills-sync-<バージョン>-macos-arm64.pkg` |
 | Windows (x86_64) | `skills-sync-<バージョン>-x86_64-pc-windows-msvc.zip` |
-| Windows (x86_64) | `skills-sync-<バージョン>-windows-x64-setup.exe` |
 <!-- standard:install:end -->
 
-インストール後は macOS の「アプリケーション」か Windows のスタートメニューから Skills Sync を開きます。アーカイブを使う場合は[展開後の起動方法](docs/configuration.ja.md#インストーラーの設定)をご覧ください。
+同じリリースにインストーラーもあります。
 
-どちらのインストーラーも未署名で、Mac 用のパッケージは Apple の公証を受けていません。
+- **macOS（Apple Silicon）** では `skills-sync-<バージョン>-macos-arm64.pkg` を実行し、「アプリケーション」から Skills Sync を開きます。
+- **Windows x64** では `skills-sync-<バージョン>-windows-x64-setup.exe` を実行し、スタートメニューから Skills Sync を開きます。
+
+表のアーカイブを使う場合は[展開後の起動方法](docs/configuration.ja.md#インストーラーの設定)をご覧ください。
+
+どちらのインストーラーも未署名です。Mac 版のアプリとパッケージは Apple の公証を受けていません。macOS で開けない場合は [Apple の案内](https://support.apple.com/ja-jp/102445)をご確認ください。
+
+Apple Silicon 搭載の Mac では [Homebrew でインストール](docs/configuration.ja.md#homebrew)することもできます。Windows x64 版の配布状況は Microsoft Store で確認できます。
+
+[![Microsoft Store からダウンロード](https://get.microsoft.com/images/ja%20dark.svg)](https://apps.microsoft.com/detail/9PGDCPHHJK89)
 
 ## クイックスタート
 

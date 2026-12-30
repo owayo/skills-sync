@@ -56,6 +56,14 @@ Microsoft Store 版は [Windows のスタートアップタスク](https://learn
 
 履歴が 2,048 件を超えるか、参照するファイルが延べ 10 万件を超えると、最新の履歴を最大 1,024 件残して古い索引を `archive/` に移します。保管データは自動削除されないので、ディスクの空き容量を確認してください。
 
+## Homebrew
+
+Apple Silicon 搭載の Mac では、[Skills Sync の Cask](https://github.com/owayo/homebrew-skills-sync) を使って「アプリケーション」にインストールできます。
+
+```bash
+brew install --cask owayo/skills-sync/skills-sync
+```
+
 ## インストーラーの設定
 
 更新時は、インストーラーがインストール先の Skills Sync を終了してから入れ替えます。応答しない場合は強制終了します。

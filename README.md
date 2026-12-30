@@ -19,11 +19,7 @@
 <p align="center">
   <a href="https://github.com/owayo/skills-sync/actions/workflows/ci.yml"><img src="https://github.com/owayo/skills-sync/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owayo/skills-sync/releases/latest"><img src="https://img.shields.io/github/v/release/owayo/skills-sync" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
-</p>
-
-<p align="center">
-  <a href="https://apps.microsoft.com/detail/9PGDCPHHJK89"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Download from the Microsoft Store"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/owayo/skills-sync" alt="License"></a>
 </p>
 
 <p align="center">
@@ -48,21 +44,9 @@ Edit `~/.claude/skills/review/SKILL.md` in Claude Code on your Mac and the chang
 
 ## Requirements
 
-Skills Sync runs on macOS (Apple Silicon) and Windows x64. To sync across computers, run the app on both computers and make sure they can reach each other directly.
+Skills Sync runs on macOS (Apple Silicon) and Windows x64. The Microsoft Store package requires Windows build 19041 or later. To sync across computers, run the app on both computers and make sure they can reach each other directly.
 
 ## Installation
-
-The Windows x64 edition will be available from the [Microsoft Store](https://apps.microsoft.com/detail/9PGDCPHHJK89) after certification.
-
-On Apple silicon Macs, you can install Skills Sync with [Homebrew](https://github.com/owayo/homebrew-skills-sync).
-
-```sh
-brew install --cask owayo/skills-sync/skills-sync
-```
-
-Apple has not notarized the Mac app. If macOS blocks it on first launch, see [Apple’s guidance](https://support.apple.com/en-us/102445).
-
-### Download from GitHub Releases
 
 <!-- standard:install:start -->
 Download the file for your system from **Assets** on the [latest GitHub release](https://github.com/owayo/skills-sync/releases/latest). Open the installer or extract the archive, then launch the app. Each release also includes `SHA256SUMS-<version>.txt` for checking the downloads.
@@ -70,14 +54,21 @@ Download the file for your system from **Assets** on the [latest GitHub release]
 | Platform | Download |
 |---|---|
 | macOS (Apple Silicon) | `skills-sync-<version>-aarch64-apple-darwin.tar.gz` |
-| macOS (Apple Silicon) | `skills-sync-<version>-macos-arm64.pkg` |
 | Windows (x86_64) | `skills-sync-<version>-x86_64-pc-windows-msvc.zip` |
-| Windows (x86_64) | `skills-sync-<version>-windows-x64-setup.exe` |
 <!-- standard:install:end -->
 
-After installation, open Skills Sync from Applications on macOS or the Start menu on Windows. If you downloaded an archive, see [how to launch the extracted app](docs/configuration.md#installer-options).
+The same release includes two installers.
 
-Both installers are unsigned. Apple has not notarized the macOS package.
+- **macOS (Apple Silicon)** — Run `skills-sync-<version>-macos-arm64.pkg`, then open Skills Sync from Applications.
+- **Windows x64** — Run `skills-sync-<version>-windows-x64-setup.exe`, then open Skills Sync from the Start menu.
+
+For the archives in the table, see [how to launch the extracted app](docs/configuration.md#installer-options).
+
+Both installers are unsigned. Apple has not notarized the Mac app or package. If macOS blocks it, see [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+You can also [install with Homebrew](docs/configuration.md#homebrew) on Apple Silicon. For Windows x64, check availability in the Microsoft Store.
+
+[![Download from the Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9PGDCPHHJK89)
 
 ## Quickstart
 

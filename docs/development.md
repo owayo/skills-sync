@@ -11,6 +11,8 @@ git clone https://github.com/owayo/skills-sync.git
 cd skills-sync
 ```
 
+On Windows, use Git Bash to run Make. The install and MSIX targets start Windows PowerShell with its default module search path so it can find commands such as `Get-FileHash` even when you started Git Bash from PowerShell 7.
+
 <!-- standard:dev:start -->
 Requires [mise](https://mise.jdx.dev/). Tool versions are pinned in `mise.toml`.
 
@@ -88,7 +90,7 @@ On Windows x64 with the Windows SDK, run `make store-check` in Git Bash. It buil
 
 On Windows x64, [Cargo](../.cargo/config.toml) links the C runtime into the executable. If the MSIX build reports a Visual C++ runtime DLL dependency from `dumpbin`, check whether `RUSTFLAGS` overrides the project configuration.
 
-To build a submission package locally, set `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME` to Name, Publisher and PublisherDisplayName from [Product identity](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity). Run `make store` to write an unsigned MSIX to `dist/store/`.
+To build a submission package locally, copy Name, Publisher and PublisherDisplayName from [Product identity](https://partner.microsoft.com/ja-JP/dashboard/products/9PGDCPHHJK89/identity) into the environment variables listed in the [packaging guide](../packaging/README.md#github-の設定). Run `make store` to write an unsigned MSIX to `dist/store/`.
 
 In **Release**, each `Package` job builds and verifies the archive and installer on the same runner. Select `dry_run` to check the test MSIX and both platforms’ packages and generate SHA-256 checksums. This skips publication and submission even though `store` defaults to on. For the first release, turn `store` off and submit the MSIX from the `store-msix` artifact in Partner Center. After the first publication, select `store` on `main` to submit the new package and [English and Japanese listing text](../packaging/store/listings.toml) once the GitHub release has been verified. The job waits for handoff to certification. Partner Center controls when an approved version goes live.
 
