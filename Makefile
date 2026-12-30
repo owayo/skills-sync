@@ -19,17 +19,21 @@ endif
 
 ifeq ($(OS),Windows_NT)
 INSTALL_DIR ?= $(LOCALAPPDATA)/Programs/Skills Sync
-APP_TASK := powershell.exe -NoProfile -NonInteractive -File packaging/local-windows.ps1
+# Let Windows PowerShell find its own modules when make inherits PowerShell 7's search path.
+WINDOWS_POWERSHELL := env -u PSModulePath powershell.exe -NoProfile -NonInteractive -File
+APP_TASK := $(WINDOWS_POWERSHELL) packaging/local-windows.ps1
+HIDDEN_TARGETS := verify-sign
 else
 INSTALL_DIR ?= /Applications
 APP_TASK := bash packaging/local-macos.sh
+HIDDEN_TARGETS := store store-check
 endif
 
 .PHONY: help setup build release bundle dev fmt fmt-check lint check test ci test-install install uninstall run clean
 
 help: ## Show this help
 	@echo "Skills Sync   make <target>"
-	@awk -F ':.*## ' '/^[a-zA-Z0-9_-]+:.*?## / {printf "  %-14s%s\n", $$1, $$2}' Makefile
+	@awk -F ':.*## ' -v hidden=" $(HIDDEN_TARGETS) " '/^[a-zA-Z0-9_-]+:.*?## / && !index(hidden, " " $$1 " ") {printf "  %-18s %s\n", $$1, $$2}' Makefile
 	@echo ""
 	@echo "Run make setup for the versions in mise.toml or set SYSTEM_TOOLS=1 to use tools on PATH."
 	@echo "Set INSTALL_DIR to change the install location (currently $(INSTALL_DIR))."
@@ -80,8 +84,11 @@ ci: check test test-store-submit test-homebrew ## Run the same checks as CI (no 
 
 ifeq ($(OS),Windows_NT)
 .PHONY: store store-check
-store store-check: release ## Build the Partner Center MSIX or verify a test package
-	$(RUN) powershell.exe -NoProfile -NonInteractive -File packaging/store/package.ps1 $(if $(filter store-check,$@),-TestOnly)
+store: release ## Build the unsigned MSIX for Partner Center
+	$(RUN) $(WINDOWS_POWERSHELL) packaging/store/package.ps1
+
+store-check: release ## Build and verify a test MSIX
+	$(RUN) $(WINDOWS_POWERSHELL) packaging/store/package.ps1 -TestOnly
 endif
 
 test-install: build ## Test install, update and removal in a temporary folder
